@@ -136,7 +136,7 @@ class _ProactiveState:
     scene: tuple
     hint: str
     appointments: tuple
-    meal_owner: str
+    meal: quality.MealContext
     facts: quality.SceneFacts
     timed_sleep_pending: bool
     replied: bool | None
@@ -3931,7 +3931,7 @@ class Runner:
             presence, scene = "unknown", ("unknown", *scene[1:])
         appointments = tuple(self._appointments(umo))
         moment = datetime.fromtimestamp(now)
-        meal_owner = quality.meal_owner(meal_turns, moment, self._bot_nicknames())
+        meal = quality.meal_context(meal_turns, moment, self._bot_nicknames())
         facts = quality.scene_facts(turns, moment)
         parts = [{"away": "他还在外面", "together": "最近确认同处一个场景",
                   "unknown": "当前是否同处一地未知"}[presence]]
@@ -3947,8 +3947,11 @@ class Runner:
             if signal.get("label") and 0 <= now - _as_float_safe(signal.get("at")) <= 1800:
                 parts.append(signal["label"])
         parts.extend(facts.hints())
-        if meal_owner:
-            who = "你" if meal_owner == "bot" else "用户"
+        if meal.phase == "finished":
+            meal_name = {"breakfast": "早饭", "lunch": "午饭", "dinner": "晚饭"}.get(meal.name, "这顿饭")
+            parts.append(f"用户已确认{meal_name}吃完；可以回顾，但别再问这顿吃了没。")
+        elif meal.owner:
+            who = "你" if meal.owner == "bot" else "用户"
             parts.append(f"用户已确认这顿由{who}负责，只确认分工，准备进度未知。")
         sleep_at = self._timed_sleep_at(umo)
         sleep_pending = bool(sleep_at > now and self._sleep_cfg()["night_enabled"])
@@ -3961,7 +3964,7 @@ class Runner:
                 f"{item.get('date_text', '')} {item.get('time_text', '')} {item.get('label', '')}"
                 for item in pending
             ))
-        return _ProactiveState(scene, "\n".join(parts), appointments, meal_owner, facts, sleep_pending,
+        return _ProactiveState(scene, "\n".join(parts), appointments, meal, facts, sleep_pending,
                                self._reply_receipt(umo, turns, cid=cid, now=now))
 
     def _delivery_snapshot(self, umo, cid=None):
@@ -4064,7 +4067,7 @@ class Runner:
                                       turns, self._appointments(umo), now) or quality.affection_turns(turns)
         if mode == "platform_message_history" and block:
             older_settings = {**settings, "proactive_since": self._platform_proactive_since(
-                umo, cid, window=7200 if has_topic else 14400)}
+                umo, cid, window=14400)}
             meal_turns = tuple(peer_turns(await self._platform_records_for_prompt(umo, older_settings)))
         if not has_topic:
             earlier = self._earlier_proactive_topics(
@@ -4122,7 +4125,7 @@ class Runner:
                 text = "\n".join(eligible)
                 checks.add("timed_sleep_pending")
         text, fact_reasons = quality.check_scene_facts(
-            text, scene, turns, owner=state.meal_owner if state else "", facts=state.facts if state else None, now=now)
+            text, scene, turns, meal=state.meal if state else None, facts=state.facts if state else None, now=now)
         polished, reasons = quality.polish_reply(text, scene, turns, appointments, now=now)
         polished, additional = quality.check_proactive_assumptions(
             polished, turns, appointments, now, state.replied if state else None, bot_nicknames=self._bot_nicknames())
@@ -4503,7 +4506,8 @@ class Runner:
             prompt += ("\n近期对话只用来接话，助手说过的话只作话题和语气参考。"
                        "所在位置、手边有什么、谁刚做完什么，只沿用用户确认或已知状态。"
                        "不确定就开放地问，不把猜测藏进问句。只接一个话题，说完就停。"
-                       "你自己的提议不代表用户已开始；别猜食物备好、温度或厨房进度。不要埋怨对方没回。")
+                       "你自己的提议不代表用户已开始。分工、开吃、吃完和菜已做好是不同的信息。"
+                       "已确认吃完的这顿不再追问。只用有依据的食物状态，想去做可以直接说。别埋怨对方没回。")
             replied = dialogue.state.replied if dialogue.state else None
             if replied:
                 prompt += "\n收发记录：对方在上次主动消息之后回过，即使只有一两字也算回过。"

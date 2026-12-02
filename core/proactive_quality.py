@@ -472,49 +472,140 @@ def _dependent_on(content, rejected):
 
 _WASH_FACE_START = re.compile(r"(?:我)?(?:正在|在|刚开始)洗脸|(?:我)?(?:去|开始)洗脸[了啦咯喵]+")
 _WASH_FACE_END = re.compile(r"洗完脸|脸(?:已经|刚刚|刚)?洗好|(?:没在|没有在|不是在)洗脸")
-_FOOD = r"晚饭|午饭|早饭|早餐|饭菜|饭|布丁|蛋糕|饺子|面条|甜点|冰淇淋|汉堡"
+_FOOD = r"晚饭|午饭|早饭|早餐|晚餐|午餐|炒饭|饭菜|饭|布丁|蛋糕|饺子|面条|甜点|冰淇淋|汉堡|菜"
 _FOOD_STATE = re.compile(
     rf"(?P<food>{_FOOD})(?:已经|早就|刚刚|已经都|都|刚|还没|没有|没|还未|还|放|搁|摆|端|快|要|会|得){{0,5}}"
-    r"(?P<phase>放凉|凉|冷|上桌|摆好|端好|备好|做好|准备好|煮好|吃完)(?:了|啦|咯|喵|啊|吗|没有|呢|吧|呀|$)"
+    r"(?P<phase>放凉|凉|冷|热着|上桌|摆好|端好|备好|做好|准备好|煮好|炒好|吃完)(?:了|啦|咯|喵|啊|吗|没有|呢|吧|呀|$)"
 )
+_FOOD_READY = re.compile(rf"(?P<phase>炒好|煮好|做好|摆好|端好|准备好)(?:了)?(?P<food>{_FOOD})"
+                         r"[了咯啦呀哦喵]*$")
 _HEATING = re.compile(r"(?P<object>开水|热水|水|锅)(?:已经|早就|刚刚|刚|都|也|还没|没有|没|还未|还|在){0,4}(?P<phase>烧上|烧开|烧好|烧着|煮上|架上)(?:了|啦|咯|喵|啊|吗|没有|吧|呢|$)")
-_SCENE_TAIL = re.compile(r"^(?:(?:不然|否则|那就)\s*)?(?:(?:快来|赶紧|记得|你来|哥哥来)(?:把|趁|吃|喝|端|关火|进来)|(?:趁热|再热一下|去关火|快进厨房|把火关了|先端过来))")
+_SCENE_TAIL = re.compile(
+    r"^(?:(?:不然|否则|那就)\s*)?(?:(?:快来|赶紧|记得|你来|哥哥来)(?:把|趁|吃|喝|端|关火|进来)"
+    r"|趁热|再热一下|去关火|快进厨房|(?:我)?先(?:给你|帮你)?(?:盛饭|端菜))"
+)
 _OLD_SCENE = re.compile(r"以后|下回|刚才.{0,5}(?:说|聊|提)|之前.{0,5}(?:说|聊|提)|以前|每次|平时|(?:要|等).{0,12}的?时候")
-_MEAL_OWNERSHIP = re.compile(r"^(?P<actor>我|你|{names})(?:来|自己|负责)?(?:弄|准备|做|煮)(?:今天的?)?(?:这顿|(?:早|午|晚)?饭|早餐|午餐|晚餐)?(?:就好|好了|吧|喵|呀|啊|啦|哦|了)*$")
-_MEAL_RETRACT = re.compile(r"(?:吃完|吃过了|取消|不用.{0,6}(?:做|弄)|不吃了|算了|换成外卖)")
-_NAMED_MEAL = re.compile(r"(?:早|午|晚)[饭餐]")
+_NAMED_MEAL = re.compile(r"(?P<breakfast>早[饭餐])|(?P<lunch>[午中][饭餐])|(?P<dinner>晚[饭餐])")
+_MEAL_DISH = r"蛋炒饭|炒饭|米饭|饭菜|饺子|面条|汤面|泡面|面(?![包粉前子条对试临])|汉堡"
+_MEAL_TOPIC_QUERY = re.compile(r"(?:想|要|打算)?吃(?:什么|点什么|啥)")
+_MEAL_OWNERSHIP = re.compile(
+    rf"^(?P<actor>我|你|{{names}})(?:来|自己|负责)?(?:弄|准备|做|煮|炒|下厨)"
+    rf"(?:今天的?)?(?P<dish>这顿|(?:早|午|中|晚)[饭餐]|{_MEAL_DISH}|饭|菜)?"
+    r"(?:就好|好了|吧|喵|呀|啊|啦|哦|了)*$"
+)
+_MEAL_RETRACT = re.compile(r"(?:取消这顿|不用.{0,6}(?:做|弄|炒|煮)|不吃(?:饭|[早午晚][饭餐])?了|换成外卖)")
+_MEAL_DONE = re.compile(
+    rf"^(?:我|我们)?(?:刚刚|刚|已经|都|总算)?(?:这顿|(?:[早午中晚][饭餐]|{_MEAL_DISH}))?"
+    rf"(?:吃完(?:了)?(?:饭|{_MEAL_DISH})?|吃过了|吃好了|吃饱了)[了呀呢喵欸啊咯啦哦!]*$"
+)
+_MEAL_RESUMED = re.compile(
+    rf"^(?:我|我们)?(?:现在|刚刚|刚|还|已经)?"
+    rf"(?:(?:在吃|开始吃|开吃|吃上)(?:{_MEAL_DISH}|[早午晚][饭餐]|饭)?|(?:没|没有)吃完(?:{_MEAL_DISH}|饭)?)"
+    r"[了呀呢喵欸啊咯啦哦]*$"
+)
 _KITCHEN_ENTRY = re.compile(r"进(?:不进|来|厨房)|要不要过来|到底过不过来")
-_MEAL_OWNER_NUDGE = re.compile(r"(?:到底|究竟|赶紧|你决定).{0,12}(?:吃什么|做什么|弄什么)|(?:到底|究竟|赶紧).{0,12}(?:吃啥|做啥|弄啥)")
+_MEAL_OWNER_NUDGE = re.compile(
+    r"(?:到底|究竟|赶紧|你决定).{0,12}(?:吃什么|做什么|弄什么|吃啥|做啥|弄啥)"
+    rf"|(?:{_MEAL_DISH}|这顿饭|晚饭|午饭).{{0,5}}(?:还?[炒煮做]不[炒煮做]|还要(?:不要|不)做)"
+    r"|再拖.{0,10}(?:自己|先)吃"
+)
+_MEAL_PROGRESS_QUESTION = re.compile(
+    rf"^(?:(?:你|哥哥|姐姐)[～~…\s]*)?"
+    rf"(?:(?:午饭|晚饭|早饭|早餐|午餐|晚餐|{_MEAL_DISH}|饭)?"
+    r"(?:吃完(?:了)?(?:没(?:有)?|吗|么)[呀呢啊喵]*|还没吃完(?:吗|么|呢|吧)[呀啊喵]*)"
+    r"|(?:吃了没|吃没吃)(?:饭)?[呀呢啊喵]*)(?:[？?。！!]|$)"
+)
+
+
+def _meal_name(at):
+    return "breakfast" if at.hour < 11 else "lunch" if at.hour < 17 else "dinner"
+
+
+def _meal_dish(clause):
+    match = re.search(_MEAL_DISH, clause)
+    if not match:
+        return ""
+    name = match[0]
+    return {"面条": "面", "蛋炒饭": "炒饭"}.get(name, name)
+
+
+@dataclass(frozen=True)
+class MealContext:
+    name: str = ""
+    phase: str = ""
+    owner: str = ""
+    dish: str = ""
+
+    def applies(self, clause, now):
+        named = _NAMED_MEAL.search(clause)
+        if named:
+            return not self.name or named.lastgroup == self.name
+        dish = _meal_dish(clause) if _MEAL_PROGRESS_QUESTION.match(clause) else ""
+        if dish and self.dish:
+            return dish == self.dish
+        return not self.name or self.name == _meal_name(now)
+
+
+def meal_context(user_turns, now, nicknames):
+    """Read completed meals and assignments from bounded current-session user history."""
+    names = "|".join(map(re.escape, nicknames)) or r"(?!)"
+    assignment = re.compile(_MEAL_OWNERSHIP.pattern.replace("{names}", names))
+    observations = [(body, at) for body, at in user_turns
+                    if at and at.date() == now.date() and timedelta(0) <= now - at <= timedelta(hours=4)]
+    current = MealContext()
+    topic_at = owner_at = completed_at = None
+    topic_name = topic_dish = ""
+    for body, at in reversed(observations):
+        for clause, literal in _scene_clauses(body, allow_questions=True):
+            if not literal:
+                continue
+            named = _NAMED_MEAL.search(clause)
+            name = named.lastgroup if named else _meal_name(at)
+            item = _meal_dish(clause)
+            if _MEAL_RETRACT.search(clause):
+                if current.phase != "finished" and (not named or current.name == name):
+                    current = MealContext()
+                topic_at = None
+                continue
+            if _MEAL_DONE.fullmatch(clause):
+                recent_topic = topic_at and at - topic_at <= timedelta(hours=2) and topic_name == name
+                current = MealContext(name, "finished", dish=item or (topic_dish if recent_topic else "") or
+                                      (current.dish if current.name == name else ""))
+                completed_at = at
+                continue
+            if _MEAL_RESUMED.fullmatch(clause):
+                same = current.name == name and current.phase != "finished"
+                current = MealContext(name, "eating", current.owner if same else "", item or (current.dish if same else ""))
+                topic_at, topic_name, topic_dish = at, name, current.dish
+                continue
+            match = assignment.fullmatch(clause)
+            if match and (match["dish"] or current.owner or topic_at and at - topic_at <= timedelta(minutes=30)):
+                if current.phase == "finished" and not (named and name != current.name or
+                        topic_at and completed_at and topic_at > completed_at or name != current.name):
+                    continue
+                target = name if named or not topic_at else topic_name
+                same = current.name == target and current.phase != "finished"
+                current = MealContext(target, current.phase if same else "",
+                                      "user" if match["actor"] == "我" else "bot",
+                                      item or (current.dish if same else "") or (topic_dish if topic_name == target else ""))
+                owner_at = at
+                continue
+            if (_MEAL.search(clause) or _MEAL_TOPIC_QUERY.search(clause)
+                    or item and re.search(r"吃|煮|炒|做", clause)):
+                if name != topic_name:
+                    topic_dish = ""
+                topic_at, topic_name = at, name
+                topic_dish = item or topic_dish
+    if current.owner and owner_at and now - owner_at > timedelta(hours=2):
+        return MealContext(current.name, current.phase, dish=current.dish)
+    return current
 
 
 def meal_owner(user_turns, now, nicknames):
-    names = "|".join(map(re.escape, nicknames)) or r"(?!)"
-    pattern = re.compile(_MEAL_OWNERSHIP.pattern.replace("{names}", names))
-    turns = [(body, at) for body, at in user_turns if at and timedelta(0) <= now - at <= timedelta(hours=2)]
-    meal_until = None
-    owner = ""
-    meal = ""
-    for body, at in reversed(turns):
-        for clause, literal in _scene_clauses(body):
-            if not literal:
-                continue
-            if _MEAL_RETRACT.search(clause):
-                owner, meal_until = "", None
-                continue
-            named = _NAMED_MEAL.search(clause)
-            if named and meal != named[0][0]:
-                if meal:
-                    owner = ""
-                meal = named[0][0]
-            if _MEAL.search(clause) or re.search(r"饭(?:吃|弄|做)", clause):
-                meal_until = at + timedelta(minutes=30)
-            match = pattern.fullmatch(clause)
-            if match and (owner or meal_until and at <= meal_until):
-                owner = "user" if match["actor"] == "我" else "bot"
-    return owner
+    return meal_context(user_turns, now, nicknames).owner
 
 
-def _scene_clauses(body):
+def _scene_clauses(body, *, allow_questions=False):
     visible = _QUOTED.sub(lambda m: " " * len(m[0]), body)
     for pos in re.finditer(r"[^，,。！？!?；;\r\n、]+", visible):
         clause = pos[0].strip()
@@ -525,19 +616,22 @@ def _scene_clauses(body):
                        or any(guard(visible, i) for guard in (
                            rules.is_reported_clause, rules.is_conditional_clause, rules.is_dream_clause,
                            rules.is_far_past_clause, rules.is_future_clause, rules.is_third_person_clause)))
-        yield clause, literal and not rules.is_question_clause(visible, i, kw_len=len(clause))
+        question = rules.is_question_clause(visible, i, kw_len=len(clause))
+        if question:
+            literal = literal and allow_questions and bool(_MEAL_TOPIC_QUERY.search(clause))
+        yield clause, literal
 
 
 def _fact_key(match):
     values = match.groupdict()
     item = values.get("food") or values["object"]
     phase = values["phase"]
-    if item in {"饭菜", "晚饭", "午饭", "早饭", "早餐"}:
+    if item in {"菜", "饭菜", "晚饭", "午饭", "早饭", "早餐", "晚餐", "午餐"}:
         item = "饭"
     if item in {"水", "开水", "热水"}:
         item = "水"
     phase = {"放凉": "cool", "凉": "cool", "冷": "cool", "上桌": "ready", "摆好": "ready", "端好": "ready",
-             "备好": "ready", "做好": "ready", "准备好": "ready", "煮好": "ready",
+             "备好": "ready", "做好": "ready", "准备好": "ready", "煮好": "ready", "炒好": "ready", "热着": "warm",
              "烧上": "heating", "烧着": "heating", "煮上": "heating", "架上": "heating",
              "烧开": "heated", "烧好": "heated", "吃完": "finished"}[phase]
     return item, phase
@@ -558,7 +652,7 @@ class SceneFacts:
     def hints(self):
         if self.face_wash is not None:
             yield "用户正在洗脸，尚未确认洗完。" if self.face_wash else "用户已结束洗脸或确认没在洗脸。"
-        labels = {"cool": "已放凉", "ready": "已备好", "heating": "正在烧", "heated": "已烧好", "finished": "已吃完"}
+        labels = {"cool": "已放凉", "ready": "已备好", "warm": "还热着", "heating": "正在烧", "heated": "已烧好", "finished": "已吃完"}
         for item, (phase, affirmed) in self.objects:
             yield f"用户确认{item}{labels[phase] if affirmed else '尚未' + labels[phase].removeprefix('已')}；位置和经手人须另外确认。"
 
@@ -577,7 +671,7 @@ def scene_facts(user_turns, now):
                     face = False
                 elif _WASH_FACE_START.fullmatch(clause):
                     face = True
-            for pattern in (_FOOD_STATE, _HEATING):
+            for pattern in (_FOOD_STATE, _FOOD_READY, _HEATING):
                 for match in pattern.finditer(clause):
                     item, phase = _fact_key(match)
                     negative = re.search(r"没|不是|还未", clause[:match.start()] + match[0])
@@ -585,9 +679,11 @@ def scene_facts(user_turns, now):
     return SceneFacts(face, tuple(facts.items()))
 
 
-def check_scene_facts(text, scene, user_turns, *, owner="", facts=None, now=None):
+def check_scene_facts(text, scene, user_turns, *, owner="", meal=None, facts=None, now=None):
     """Check concrete current premises at clause boundaries, keeping independent wording."""
-    facts = facts or scene_facts(user_turns, now or datetime.now())
+    now = now or datetime.now()
+    facts = facts or scene_facts(user_turns, now)
+    meal = meal or MealContext(owner=owner)
     face = facts.face_wash
     objects = dict(facts.objects)
     kept, reasons = [], set()
@@ -595,24 +691,28 @@ def check_scene_facts(text, scene, user_turns, *, owner="", facts=None, now=None
     for sentence in _review_sentences(text):
         pieces = []
         visible = _QUOTED.sub(lambda m: " " * len(m[0]), sentence)
-        safe = _IMAGINED.search(visible) or _FICTIONAL.search(visible.strip()) or _OLD_SCENE.search(visible)
-        missing_heat = (not safe and any(not _confirmed_scene_fact(visible, hit, objects) for hit in _HEATING.finditer(visible)))
+        safe = _FICTIONAL.search(visible.strip())
+        missing_heat = (not (safe or _IMAGINED.search(visible))
+                        and any(not _confirmed_scene_fact(visible, hit, objects) for hit in _HEATING.finditer(visible)))
         for match in re.finditer(r"[^，,、]+", sentence):
             piece = match[0].strip()
             clause = visible[match.start():match.end()].strip()
             if not piece:
                 continue
             reason = None
-            if not safe and not _NOT_FACT.search(clause):
-                if (asks_closed_wash(clause) or re.match(r"(?:你|哥哥|姐姐)?\s*(?:洗完脸|脸洗完)(?:了)?(?:没|吗|么)", clause)
+            safe = safe or _IMAGINED.search(clause)
+            if not safe and not (_NOT_FACT.search(clause) or _OLD_SCENE.search(clause)):
+                if meal.phase == "finished" and _MEAL_PROGRESS_QUESTION.match(clause) and meal.applies(clause, now):
+                    reason = "closed_meal_followup"
+                elif (asks_closed_wash(clause) or re.match(r"(?:你|哥哥|姐姐)?\s*(?:洗完脸|脸洗完)(?:了)?(?:没|吗|么)", clause)
                         ) and not face and not (scene[1] == "shower" and scene[2] in ("self", "together")):
                     reason = "unconfirmed_wash_progress"
                 elif any(not _confirmed_scene_fact(clause, hit, objects)
-                         for pattern in (_FOOD_STATE, _HEATING) for hit in pattern.finditer(clause)):
+                         for pattern in (_FOOD_STATE, _FOOD_READY, _HEATING) for hit in pattern.finditer(clause)):
                     reason = "unconfirmed_scene_detail"
                 elif missing_heat and _KITCHEN_ENTRY.search(clause):
                     reason = "unsupported_followup"
-                elif owner == "bot" and _MEAL_OWNER_NUDGE.search(clause):
+                elif meal.owner == "bot" and meal.applies(clause, now) and _MEAL_OWNER_NUDGE.search(clause):
                     reason = "meal_already_assigned"
                 elif rejected and _SCENE_TAIL.match(clause):
                     reason = "unsupported_followup"
@@ -743,14 +843,25 @@ def topics(text, *, from_user=False):
     return sorted(set(found))
 
 
-_ADDED_PRESSURE = re.compile(r"怎么|一直|根本|都|又|到现在")
+_REPLY_DURATION = r"(?:[一二两三四五六七八九十几\d]+(?:个)?(?:多|半)?(?:小时|钟头|分钟|天)|一上午|一下午|一整天|一晚上|大?半天|(?:这|那)么久)"
+_ADDED_PRESSURE = re.compile(rf"怎么|一直|根本|都|又|到现在|{_REPLY_DURATION}")
 _SOCIAL_SILENCE = re.compile(
-    r"(?:一上午|一下午|一整天|一晚上|大半天|半天|等了(?:好久|很久|一会儿)|(?:这么|那么)久|三个?小时)"
-    r"(?:了|也|还|都|一直|一点|仍然|对方|哥哥|你){0,6}(?:没(?:有)?(?:声音|动静|消息|吭声|说话|回音|回话)|不吭声)"
+    rf"(?:{_REPLY_DURATION}|吃完饭后|饭后|醒来后|刚才起|到现在)"
+    r"(?:了|呢|也|还|就|都|一直|一点|仍然|对方|哥哥|你){0,6}(?:没(?:有)?(?:声音|动静|消息|吭声|说话|回音|回话)|不吭声)"
+    r"|怎么(?:都|一直|又)?(?:一声不吭|不吭声)|一直(?:都)?(?:一声不吭|不吭声)"
+    r"|一直(?:都)?等不到(?:你|哥哥|姐姐)(?:说话|开口|回话|回复|消息)"
 )
 _SILENCE_DEVICE = re.compile(r"耳机|喇叭|音响|扬声器|麦克风|直播|视频|音频|语音|设备|游戏|电视|静音|手机外放")
-_WAIT_GUILT = re.compile(r"等(?:着?你)?(?:回(?:复|话|消息))?等?得.{0,12}(?:呆毛.{0,4}蔫|委屈|生气|难过|快哭|快疯|心凉)|等得.{0,7}蔫")
+_WAIT_GUILT = re.compile(
+    r"等(?:着?你)?(?:回(?:复|话|消息))?等?得.{0,12}(?:呆毛.{0,4}蔫|委屈|生气|难过|快哭|快疯|心凉)|等得.{0,7}蔫"
+    r"|等你等了.{0,8}(?:好久|很久|半天)"
+)
 _CALL_FOR_REPLY = re.compile(r"(?:倒是|好歹)(?:也|先|就|来|跟我|给我){0,2}(?:说(?:句|句话|一声)|回(?:我|句话|一句|一声|话)|吭(?:个|一)?声)")
+_PRESSURE_LEAD = re.compile(
+    r"^(?:哥哥|姐姐|你|您|哥|姐|宝贝|宝宝)[～~…\s]*$"
+    r"|^(?:(?:哥哥|姐姐)[～~…\s]*)?(?:你)?人(?:都)?去哪(?:儿|里)?了"
+    r"|^(?:都|已经|又|现在)?(?:快|要)?(?:早上|中午|下午|晚上|半夜|凌晨)[了啦吧呢]*$"
+)
 _OPENING = re.compile(
     r"^(?P<greeting>(?:(?:哥哥|姐姐|哥|姐|宝贝|宝宝)[，, \t]*)?"
     r"(?:早上好|晚上好|午安|早安|早[啊呀喵]?|嗨[呀喵]?))[，, \t]+"
@@ -879,11 +990,11 @@ def _trim_chat_timing(text, turns, appointments, now):
 def _no_reply_pattern(nicknames):
     names = "|".join(map(re.escape, sorted({"我", *nicknames}, key=len, reverse=True)))
     return re.compile(
-        rf"(?:(?:你|您|哥哥|姐姐)\s*|(?:^|(?<=[，,、\s吗嘛么]))(?:(?:哥|姐)\s*)?)"
-        rf"(?P<tone>(?:到现在|这会儿|今天|下午|怎么|还|一直|根本|又|都|也|是不是){{0,6}})"
+        rf"(?:(?:你|您|哥哥|姐姐)[～~…\s]*|(?:^|(?<=[，,、～~…\s吗嘛么]))(?:(?:哥|姐)\s*)?)"
+        rf"(?P<tone>(?:{_REPLY_DURATION}|到现在|这会儿|今天|下午|怎么|还|一直|根本|又|都|也|是不是){{0,6}})"
         rf"\s*(?:没(?:有)?|不)(?:(?P<ignoring>搭理|理)(?:{names})"
         rf"|回(?:复|应)?(?:{names})(?:的?(?:消息|话))?|回(?:复|应|消息|话))"
-        rf"(?=\s*(?:[了呢啊吧嘛呀喵咯哦。！？?!，、,；;…～]|$))"
+        rf"(?=\s|[了呢啊吧嘛呀喵咯哦。！？?!，、,；;…～]|$)"
     )
 
 
@@ -896,26 +1007,52 @@ def _safe_opening(sentence):
     return ""
 
 
+def _trim_reply_pressure(sentence, no_reply, replied):
+    visible = _QUOTED.sub(lambda m: " " * len(m[0]), sentence)
+    parts = []
+    reasons = set()
+    hypothetical = False
+    for match in re.finditer(r"[^，,、]+", visible):
+        clause = match[0].strip()
+        piece = sentence[match.start():match.end()].strip()
+        if not piece:
+            continue
+        hypothetical = hypothetical or bool(_IMAGINED.search(clause))
+        if (not clause or hypothetical
+                or rules.is_reported_clause(visible, match.start())
+                or rules.is_third_person_clause(visible, match.start())):
+            parts.append(piece)
+            continue
+        complaint = no_reply.search(clause)
+        if (_CALL_FOR_REPLY.search(clause) or _WAIT_GUILT.search(clause)
+                or _SOCIAL_SILENCE.search(clause) and not _SILENCE_DEVICE.search(clause)):
+            reasons.add("reply_pressure")
+        elif complaint and (replied is not False or complaint["ignoring"] or _ADDED_PRESSURE.search(complaint["tone"])):
+            reasons.add("reply_received" if replied else "no_reply_unverified" if replied is None else "reply_pressure")
+        else:
+            parts.append(piece)
+            continue
+        while parts and _PRESSURE_LEAD.match(parts[-1]):
+            parts.pop()
+        if opening := _safe_opening(piece):
+            parts.append(opening)
+    if not reasons:
+        return sentence, reasons
+    return "，".join(parts).strip(), reasons
+
+
 def check_proactive_assumptions(text, user_turns, appointments, now, replied, *, bot_nicknames=()):
     clean, timing = check_chat_timing(text, user_turns, appointments, now)
     reasons = {timing} if timing else set()
     no_reply = _no_reply_pattern(bot_nicknames)
     kept = []
     for sentence in _review_sentences(clean):
+        sentence, trimmed = _trim_reply_pressure(sentence, no_reply, replied)
+        reasons.update(trimmed)
+        if not sentence:
+            continue
         content = _QUOTED.sub(" ", sentence).strip()
-        hypothetical = _IMAGINED.search(content)
-        complaint = no_reply.search(content)
-        if not hypothetical and (_CALL_FOR_REPLY.search(content) or _WAIT_GUILT.search(content)
-                                 or (_SOCIAL_SILENCE.search(content) and not _SILENCE_DEVICE.search(content))):
-            reasons.add("reply_pressure")
-            if greeting := _safe_opening(sentence):
-                kept.append(greeting)
-        elif (complaint and not hypothetical
-              and (replied is not False or complaint["ignoring"] or _ADDED_PRESSURE.search(complaint["tone"]))):
-            reasons.add("reply_received" if replied else "no_reply_unverified" if replied is None else "reply_pressure")
-            if greeting := _safe_opening(sentence):
-                kept.append(greeting)
-        elif _MEAL_PRESSURE.search(content) and not _meal_supported(user_turns, appointments, now):
+        if _MEAL_PRESSURE.search(content) and not _meal_supported(user_turns, appointments, now):
             reasons.add("unconfirmed_meal_pressure")
         else:
             kept.append(sentence)

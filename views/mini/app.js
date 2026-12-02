@@ -229,6 +229,7 @@
     same_reply: "已去掉同一条里的重复句", unconfirmed_presence: "所在位置未确认", unconfirmed_bath: "洗澡状态未确认",
     unconfirmed_wash_progress: "没确认开始洗漱，去掉进度追问",
     unconfirmed_scene_detail: "未确认食物状态或准备进度",
+    closed_meal_followup: "你已说这顿吃完，去掉重复追问",
     meal_already_assigned: "本餐已有分工，去掉重复追问",
     timed_sleep_pending: "还没到约好的催睡时间",
     unconfirmed_dessert: "甜点状态未确认", unconfirmed_inventory: "物品状态未确认", unconfirmed_experience: "经历未确认",
