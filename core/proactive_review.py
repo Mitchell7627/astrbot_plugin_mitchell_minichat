@@ -10,12 +10,27 @@ from pathlib import Path
 _SEND = {"FOLLOW_UP": "model_follow_up", "CONFIRMED_TOPIC": "model_confirmed_topic",
          "GREETING": "model_greeting"}
 _SKIP = {"ANSWERED": "model_answered", "NO_CONTEXT": "model_no_context", "NO_NATURAL_LINE": "model_no_natural_line"}
-_CONTROL = re.compile(r"\[\[\s*(?:NO_SEND|SEND|REVIEW)\b|(?m:^[ \t]*(?:发前自检(?:摘要)?|自检(?:摘要)?|review summary)[ \t]*[:：])", re.I)
-_HEADER = re.compile(r"\[\[(SEND|NO_SEND)(?::([A-Z_]+))?\]\]", re.I)
-_SUMMARY = re.compile(r"\[\[REVIEW:([^\r\n\[\]]{1,240})\]\][ \t]*(?:\r?\n|$)", re.I)
-_SUMMARY_TEXT = re.compile(r"""[\x00-\x1f\x7f<>\[\]{}‘’“”「」『』"'=\\/<>]|\d{5,}|https?:|@""", re.I)
 _BASIS = {"RECENT", "RECALL", "APPOINTMENT", "NO_TOPIC", "ANSWERED"}
 _INTENT = {"QUESTION", "CONTINUE", "GREET", "WAIT"}
+_OPEN = r"(?:\[\[|［［)"
+_CLOSE = r"(?:\]\]|］］)"
+_PAIR_START = rf"(?:{'|'.join(sorted(_BASIS))})[ \t]*[/／]"
+_PAIR = rf"{_PAIR_START}[ \t]*[A-Z_]+"
+_CONTROL = re.compile(
+    rf"{_OPEN}[ \t]*(?:(?:NO_SEND|SEND|REVIEW)\b|{_PAIR_START})"
+    r"|^[ \t]*(?:发前自检(?:摘要)?|自检(?:摘要)?|review summary)[ \t]*[:：]", re.I | re.M,
+)
+_HEADER = re.compile(rf"{_OPEN}[ \t]*(SEND|NO_SEND)(?:[ \t]*[:：][ \t]*([A-Z_]+))?[ \t]*{_CLOSE}", re.I)
+_SUMMARY = re.compile(
+    rf"[ \t]*{_OPEN}[ \t]*(?:(REVIEW)[ \t]*[:：][ \t]*|(?={_PAIR}))"
+    rf"([^\r\n\[\]［］]{{1,240}}){_CLOSE}[ \t]*(?:\r?\n|$)", re.I,
+)
+_REVIEW_LINE = re.compile(rf"^{_OPEN}[ \t]*REVIEW[ \t]*[:：][^\[\]［］\r\n]{{1,240}}{_CLOSE}[ \t]*$", re.I)
+_FINAL_MARK = re.compile(r"^(?:正文|最终回复|正式回复|final(?: answer)?)[ \t]*[:：][ \t]*", re.I)
+_UNCERTAIN_BODY = re.compile(r"^[ \t]*(?:思考|推理|分析|草稿|analysis|reasoning|draft|notes?)\s*[:：]", re.I | re.M)
+_DRAFT_CODE = re.compile(r"THOUGHT|PRIVATE|REASON|ANALYSIS|DRAFT|SKIP|NO_SEND", re.I)
+_SUMMARY_TEXT = re.compile(r"""[\x00-\x1f\x7f<>\[\]{}‘’“”「」『』"'=\\/<>]|\d{5,}|https?:|@""", re.I)
+_LABEL_SEPARATORS = str.maketrans("／｜", "/|")
 PROMPT = (
     "\n发前在心里过一遍：先看对方实际有没有回、上一句你是否已经接过，"
     "再看有没有一句自然的新话。问句、打趣或你自己说过的话都不等于对方同意，"
@@ -47,31 +62,59 @@ def _safe_outline(value):
     return f"{basis}/{intent}" if basis in _BASIS and intent in _INTENT else ""
 
 
-def read_review(text):
-    """Split a dashboard-facing reason from the text that may be sent."""
+def parse_review(text):
+    """Separate the send envelope before any text can reach segmentation."""
     body = text.strip()
     header = _HEADER.match(body)
     if header is None:
-        return ("", "model_bad_label", "", "") if _CONTROL.search(body) else (text, "model_unreported", "", "")
+        if _CONTROL.search(body):
+            return "", "model_bad_label", "", "", "review_metadata_blocked"
+        return text, "model_unreported", "", "", None
     tag, code = header[1].upper(), (header[2] or "").upper()
     tail = body[header.end():].lstrip(" \t")
     summary = ""
     outline = ""
+    repaired = False
     if tail.startswith(("\n", "\r\n")):
-        tail = tail.split("\n", 1)[1]
+        tail = tail.split("\n", 1)[1].lstrip("\r\n")
         review = _SUMMARY.match(tail)
         if review:
-            choice, sep, detail = review[1].partition("|")
-            outline = _safe_outline(choice) if sep else ""
+            choice, sep, detail = review[2].translate(_LABEL_SEPARATORS).partition("|")
+            outline = _safe_outline(choice) if sep or not review[1] else ""
             summary = _safe_summary(detail if sep else choice)
+            repaired = review[1] is None
             tail = tail[review.end():]
     elif tail and tag == "SEND":
-        return "", "model_bad_label", "", ""
+        return "", "model_bad_label", "", "", "review_metadata_blocked"
     if tag == "NO_SEND":
-        return "", _SKIP.get(code, "model_self_skip" if not code else "model_bad_label"), summary, outline
-    if code not in _SEND or _CONTROL.search(tail):
-        return "", "model_bad_label", "", ""
-    return tail.strip(), _SEND[code], summary, outline
+        model = _SKIP.get(code, "model_self_skip" if not code else "model_bad_label")
+        return "", model, summary, outline, "review_metadata_removed" if repaired else None
+    tail = tail.strip()
+    first, _, rest = tail.partition("\n")
+    final = _FINAL_MARK.match(first)
+    explicit_body = bool(final)
+    if not final and _REVIEW_LINE.fullmatch(first.rstrip("\r")):
+        next_line = rest.lstrip("\r\n")
+        final = _FINAL_MARK.match(next_line)
+        if final:
+            tail, explicit_body = next_line, True
+    if final:
+        tail = tail[final.end():].strip()
+        repaired = True
+    if not tail or _CONTROL.search(tail) or (code not in _SEND and (
+            _DRAFT_CODE.search(code) or not (explicit_body or summary and outline))):
+        if code in _SEND and not tail:
+            return "", _SEND[code], summary, outline, None
+        return "", "model_bad_label", "", "", "review_metadata_blocked"
+    if (repaired or code not in _SEND) and _UNCERTAIN_BODY.search(tail):
+        return "", "model_bad_label", "", "", "review_metadata_blocked"
+    model = _SEND.get(code, "model_unreported")
+    return tail, model, summary, outline, "review_metadata_removed" if repaired or code not in _SEND else None
+
+
+def read_review(text):
+    body, label, summary, outline, _ = parse_review(text)
+    return body, label, summary, outline
 
 
 def read_draft(text):
@@ -88,9 +131,9 @@ _RESULTS = {
 _CHECKS = {
     "reply_pressure", "unconfirmed_wash_progress", "unconfirmed_scene_detail", "meal_already_assigned", "closed_meal_followup",
     "timed_sleep_pending",
-    "draft_removed", "draft_blocked", "answered_echo", "reply_received", "no_reply_unverified", "unconfirmed_meal_pressure",
+    "draft_removed", "draft_blocked", "review_metadata_removed", "review_metadata_blocked", "answered_echo", "reply_received", "no_reply_unverified", "unconfirmed_meal_pressure",
     "same_reply", "unconfirmed_schedule", "unconfirmed_presence", "unconfirmed_bath", "unconfirmed_dessert", "unconfirmed_inventory",
-    "unconfirmed_experience", "unsupported_followup", "unsupported_plan", "unconfirmed_catch_up",
+    "unconfirmed_experience", "repeated_status_opening", "unsupported_followup", "unsupported_plan", "unconfirmed_catch_up",
 }
 
 

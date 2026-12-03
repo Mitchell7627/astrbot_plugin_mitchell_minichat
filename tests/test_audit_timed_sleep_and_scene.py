@@ -61,22 +61,20 @@ def test_reply_pressure_and_device_sound(replied):
     assert check("你说过「一上午都没声音」呀") == "你说过「一上午都没声音」呀"
 
 
-async def test_same_state_in_model_prompt_and_delivery(plugin, umo, clock):
+async def test_model_reads_meal_roles_from_dialogue(plugin, umo, clock):
     now = datetime(2026, 11, 22, 19, 23)
     clock.now = now.timestamp()
     runner = plugin.runner
-    plugin.engine_cfg["bot_nicknames"] = "小星"
-    history = [turn("user", "晚餐准备做什么", now - timedelta(minutes=56)),
-               turn("user", "小星弄吧", now - timedelta(minutes=32)),
-               turn("assistant", "那就小星来弄，哥哥坐着等")]
-    model = attach(plugin, history, "[[SEND:CONFIRMED_TOPIC]]\n哥哥，晚餐到底吃什么？\n想来跟你聊两句")
+    history = [turn("user", "晚饭吃什么呀", now - timedelta(minutes=5)),
+               turn("assistant", "晚饭我做还是你做呀", now - timedelta(minutes=4)),
+               turn("user", "你来吧", now - timedelta(minutes=3))]
+    model = attach(plugin, history, "[[SEND:CONFIRMED_TOPIC]]\n那我去做饭吧")
     await runner._fire(umo)
     model.assert_awaited_once()
-    assert "由你负责" in model.await_args.kwargs["prompt"]
-    bodies = [call.args[1].get_plain_text() for call in plugin.context.send_message.await_args_list]
-    assert any("想来跟你聊" in body for body in bodies)
-    assert not any("到底" in body for body in bodies)
-    assert "meal_already_assigned" in runner.proactive_review.recent()[0]["checks"]
+    request = model.await_args.kwargs
+    assert "由你负责" not in request["prompt"]
+    assert any("你来吧" in row["content"] for row in request["contexts"])
+    assert plugin.context.send_message.await_args.args[1].get_plain_text() == "那我去做饭吧"
 
 
 @pytest.fixture
@@ -207,19 +205,11 @@ async def test_immediate_history_can_fill_sleep_topic_but_old_or_new_topic_canno
     assert not await night.timed_sleep_context(umo, "cid", "十二点再催", clock.now)
 
 
-def test_later_correction_replaces_food_state_and_meal_assignment():
+def test_later_correction_replaces_food_state():
     now = datetime(2026, 11, 24, 18, 10)
     scene = ("unknown", "", "", "")
     assert not quality.check_scene_facts(
         "饭做好了。", scene, (("饭还没做好", now), ("饭做好了", now - timedelta(minutes=1))), now=now)[0]
-    assert quality.meal_owner((
-        ("我来弄吧", now), ("小星弄吧", now - timedelta(minutes=30)),
-        ("晚饭吃什么", now - timedelta(minutes=32)),
-    ), now, ("小星",)) == "user"
-    assert not quality.meal_owner((
-        ("吃完了", now), ("小星弄吧", now - timedelta(minutes=30)),
-        ("晚饭吃什么", now - timedelta(minutes=32)),
-    ), now, ("小星",))
 
 
 async def test_context_change_discards_pending_model_output(plugin, umo, clock, night):

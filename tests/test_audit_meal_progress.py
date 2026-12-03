@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -44,7 +44,7 @@ def test_only_pressure_clause_is_removed_in_mixed_message():
 def test_meal_completion_outlives_dialogue_and_has_scope():
     turns = (("刚吃完面条呢\n等下想听歌", NOW.replace(hour=14, minute=29)),
              ("那就煮面条吧", NOW.replace(hour=13, minute=4)))
-    meal = quality.meal_context(turns, NOW, ())
+    meal = quality.meal_context(turns, NOW)
     assert (meal.name, meal.phase, meal.dish) == ("lunch", "finished", "面")
     clean, reasons = quality.check_scene_facts("姐姐～面吃完了没呀\n想来听你说会儿话", UNKNOWN, (),
                                                meal=meal, now=NOW)
@@ -53,31 +53,23 @@ def test_meal_completion_outlives_dialogue_and_has_scope():
     for text in ("晚上想吃什么？", "晚饭吃了没呀？", "饺子想不想吃？", "我去给你煮点面吧"):
         assert quality.check_scene_facts(text, UNKNOWN, (), meal=meal, now=NOW) == (text, set())
 
-    restarted = quality.meal_context((("我刚开始吃晚饭", NOW), *turns), NOW, ())
+    restarted = quality.meal_context((("我刚开始吃晚饭", NOW), *turns), NOW)
     assert (restarted.name, restarted.phase) == ("dinner", "eating")
 
 
-def test_assignment_is_not_evidence_of_preparation():
-    now = NOW.replace(hour=13, minute=50)
-    turns = (("来了来了", now - timedelta(minutes=68)),
-             ("小星炒吧", now - timedelta(minutes=98)),
-             ("小星想吃什么呀？", now - timedelta(minutes=99)))
-    meal = quality.meal_context(turns, now, ("小星",))
-    assert meal.owner == "bot" and meal.phase == ""
-    text = "那个炒饭还炒不炒呀。\n再拖一会我就自己先吃了。\n想来陪你说会儿话"
-    clean, reasons = quality.check_scene_facts(text, UNKNOWN, (), meal=meal, now=now)
-    assert clean == "想来陪你说会儿话" and reasons == {"meal_already_assigned"}
+def test_unconfirmed_food_preparation_and_independent_proposal():
+    now = NOW.replace(hour=13)
     invented = "饭菜还热着，先帮你端菜"
-    assert quality.check_scene_facts(invented, UNKNOWN, (), meal=meal, now=now) == (
+    assert quality.check_scene_facts(invented, UNKNOWN, (), now=now) == (
         "", {"unconfirmed_scene_detail", "unsupported_followup"})
-    assert quality.check_scene_facts(invented, UNKNOWN, (("饭菜还热着", now),), meal=meal, now=now) == (
+    assert quality.check_scene_facts(invented, UNKNOWN, (("饭菜还热着", now),), now=now) == (
         invented, set())
-    assert quality.check_scene_facts("我去炒饭吧", UNKNOWN, (), meal=meal, now=now) == ("我去炒饭吧", set())
+    assert quality.check_scene_facts("我去炒饭吧", UNKNOWN, (), now=now) == ("我去炒饭吧", set())
 
 
 @pytest.mark.parametrize("body", ["他吃完了", "如果吃完咯就过来", "吃完了吗？", "「吃完咯」是她说的", "我还没吃完"])
 def test_no_fabricated_completion_from_ambiguous_turn(body):
-    assert quality.meal_context(((body, NOW),), NOW, ()).phase != "finished"
+    assert quality.meal_context(((body, NOW),), NOW).phase != "finished"
 
 
 async def test_old_completed_meal_is_in_model_hint_and_filtered_from_actual_delivery(plugin, umo, clock):

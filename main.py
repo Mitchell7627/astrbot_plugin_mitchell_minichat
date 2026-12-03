@@ -28,7 +28,7 @@ from .core.persistence import atomic_write_json
 from .core.web_panel import PanelHttpServer
 
 TAG = "[Minichat]"
-VERSION = "v0.3.17"
+VERSION = "v0.3.18"
 
 
 class ProactiveMiniPlugin(star.Star):

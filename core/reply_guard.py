@@ -4,6 +4,8 @@ import re
 
 from astrbot.core.message.components import Plain
 
+from .proactive_review import parse_review
+
 
 FALLBACK = "刚刚那句没说好，等我一下哦"
 _DRAFT_TAG = re.compile(r"</?(?:think|analysis|reasoning)\b[^>]*>", re.I)
@@ -56,6 +58,14 @@ def inspect_text(text: str) -> tuple[str, str | None]:
     if any(visible(m) for m in _DRAFT_SELF_TALK.finditer(text)):
         return "", "draft_blocked"
     return (text.strip(), "draft_removed") if blocks else (text, None)
+
+
+def inspect_proactive_text(text):
+    clean, draft_reason = inspect_text(text)
+    if not clean:
+        return clean, "not_needed", "", "", draft_reason
+    body, model, summary, outline, metadata_reason = parse_review(clean)
+    return body, model, summary, outline, metadata_reason or draft_reason
 
 
 def clean_history(history: list) -> list:

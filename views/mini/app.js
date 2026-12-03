@@ -223,12 +223,14 @@
     sleeping: "进入睡眠免打扰", cancelled: "本轮已取消", error: "处理异常",
   };
   const reviewChecks = {
+    review_metadata_removed: "已分离自检标签和发送正文", review_metadata_blocked: "自检格式有误，已拦截",
     draft_removed: "已去掉草稿", draft_blocked: "整条草稿已拦截", answered_echo: "已去掉重复的接话",
     reply_received: "你已经回过，去掉「没理我」", no_reply_unverified: "没有记录能证明未回复",
     unconfirmed_meal_pressure: "没有确认一起吃饭，去掉催促", unconfirmed_schedule: "没有确认时间或同意，去掉倒计时或承诺",
     same_reply: "已去掉同一条里的重复句", unconfirmed_presence: "所在位置未确认", unconfirmed_bath: "洗澡状态未确认",
     unconfirmed_wash_progress: "没确认开始洗漱，去掉进度追问",
     unconfirmed_scene_detail: "未确认食物状态或准备进度",
+    repeated_status_opening: "上一条已问过在忙什么，去掉重复问候",
     closed_meal_followup: "你已说这顿吃完，去掉重复追问",
     meal_already_assigned: "本餐已有分工，去掉重复追问",
     timed_sleep_pending: "还没到约好的催睡时间",

@@ -50,9 +50,9 @@ from . import text_rules as rules
 from . import timed_sleep, utterance
 from .splitter import calc_delay, explicit_short_lines, normalize_escapes, split_text
 from .decisions import DecisionLog, clip_text
-from .proactive_review import PROMPT as PROACTIVE_REVIEW_PROMPT, ProactiveReview, read_review
+from .proactive_review import PROMPT as PROACTIVE_REVIEW_PROMPT, ProactiveReview
 from . import proactive_quality as quality
-from .reply_guard import clean_history, inspect_text
+from .reply_guard import clean_history, inspect_proactive_text, inspect_text
 from .appointment import (
     DEFAULT_EVENTS,
     _day_markers as appointment_day_markers,
@@ -150,6 +150,7 @@ class _ProactiveInput:
     scheduled: bool = False
     outreach: str = "topic"
     earlier_topics: tuple = ()
+    repeated_status: bool = False
     state: _ProactiveState | None = None
 
 
@@ -3931,7 +3932,7 @@ class Runner:
             presence, scene = "unknown", ("unknown", *scene[1:])
         appointments = tuple(self._appointments(umo))
         moment = datetime.fromtimestamp(now)
-        meal = quality.meal_context(meal_turns, moment, self._bot_nicknames())
+        meal = quality.meal_context(meal_turns, moment)
         facts = quality.scene_facts(turns, moment)
         parts = [{"away": "他还在外面", "together": "最近确认同处一个场景",
                   "unknown": "当前是否同处一地未知"}[presence]]
@@ -3950,9 +3951,6 @@ class Runner:
         if meal.phase == "finished":
             meal_name = {"breakfast": "早饭", "lunch": "午饭", "dinner": "晚饭"}.get(meal.name, "这顿饭")
             parts.append(f"用户已确认{meal_name}吃完；可以回顾，但别再问这顿吃了没。")
-        elif meal.owner:
-            who = "你" if meal.owner == "bot" else "用户"
-            parts.append(f"用户已确认这顿由{who}负责，只确认分工，准备进度未知。")
         sleep_at = self._timed_sleep_at(umo)
         sleep_pending = bool(sleep_at > now and self._sleep_cfg()["night_enabled"])
         if sleep_pending:
@@ -4021,6 +4019,22 @@ class Runner:
                     break
         return tuple(topics)
 
+    def _recent_proactive_status(self, umo, cid, history, now):
+        previous = self.store.get(umo, "last_proactive_delivery") or {}
+        sent_at = _as_float_safe(previous.get("at"))
+        if previous.get("cid") != cid or not sent_at or not 0 <= now.timestamp() - sent_at < 7200:
+            return False
+        if "status_question" in previous:
+            return bool(previous["status_question"])
+        for item in reversed(history):
+            if not isinstance(item, dict) or item.get("role") != "assistant":
+                continue
+            stamp = self._message_time(item)
+            if stamp and int(stamp.timestamp()) == int(sent_at):
+                body = self._plain_content(item.get("content")).split("<system_reminder>", 1)[0]
+                return quality.asks_generic_status(body)
+        return False
+
     async def _proactive_input(self, umo, cid, now, *, dialogue=None, scheduled=False):
         settings = self._context_settings()
         mode = settings["source_mode"]
@@ -4080,7 +4094,8 @@ class Runner:
             if stamp and stamp.timestamp() >= since
         ), key=lambda turn: turn[1], reverse=True))
         state = self._capture_proactive_state(umo, cid, now.timestamp(), turns=turns, meal_turns=turns_for_meal)
-        return _ProactiveInput(history, block, turns, scheduled, outreach, earlier, state)
+        return _ProactiveInput(history, block, turns, scheduled, outreach, earlier,
+                               self._recent_proactive_status(umo, cid, all_history or history, now), state)
 
     def _reply_receipt(self, umo, turns, *, cid, now):
         scope = self.store.get(umo, "scene_conversation") or {}
@@ -4126,7 +4141,12 @@ class Runner:
                 checks.add("timed_sleep_pending")
         text, fact_reasons = quality.check_scene_facts(
             text, scene, turns, meal=state.meal if state else None, facts=state.facts if state else None, now=now)
+        text, continuity = quality.check_outreach_continuity(
+            text, turns, now, isinstance(dialogue, _ProactiveInput) and dialogue.repeated_status,
+            self._bot_nicknames(),
+        )
         polished, reasons = quality.polish_reply(text, scene, turns, appointments, now=now)
+        reasons.update(continuity)
         polished, additional = quality.check_proactive_assumptions(
             polished, turns, appointments, now, state.replied if state else None, bot_nicknames=self._bot_nicknames())
         reasons.update(checks | fact_reasons | additional)
@@ -4191,7 +4211,9 @@ class Runner:
                         recent = quality.recent(self.store.get(umo, "proactive_recent", []), sent_at)
                         recent.append(quality.fingerprint(sent_text, sent_at, scene))
                         self.store.set(umo, "proactive_recent", recent[-8:])
-                        self.store.set(umo, "last_proactive_delivery", {"cid": cid, "at": sent_at})
+                        self.store.set(umo, "last_proactive_delivery", {
+                            "cid": cid, "at": sent_at, "status_question": quality.asks_generic_status(sent_text),
+                        })
                         self.store.save()
                         self._note_proactive("sent_" + report.get("delivery_status", "partial"))
                     if cid:
@@ -4326,13 +4348,14 @@ class Runner:
                 umo, reminder=reminding, appointment=shot, appointment_at=appt_at,
                 appointment_id=appt_id, cid=cid, dialogue=dialogue,
             )
-            text, draft_reason = inspect_text(text or "")
+            if ordinary:
+                text, model_review, review_summary, review_outline, draft_reason = inspect_proactive_text(text or "")
+            else:
+                text, draft_reason = inspect_text(text or "")
             if draft_reason:
                 self._note_proactive(draft_reason)
                 review_checks.add(draft_reason)
             if ordinary:
-                if text:
-                    text, model_review, review_summary, review_outline = read_review(text)
                 authored_text = text
                 breakdown = {}
                 generated = self.prepare_segments(text, proactive=True, authored_text=text, breakdown=breakdown)
@@ -4515,6 +4538,9 @@ class Runner:
                 prompt += "\n收发记录：无从确认未回复，不说对方没理你。"
             else:
                 prompt += "\n对方还没接上次的主动消息。可以自然说一句，别催回、追问去哪或要求报到。"
+            if dialogue.repeated_status:
+                prompt += "\n上次主动已经问过对方在忙什么。这次有具体话题就接着聊，或者自然换个开场。"
+            prompt += "\n谁来做饭按对话本身理解。自己的近况也以已知信息为准，可以直接表达现在的心情或想做什么。"
             if dialogue.earlier_topics:
                 prompt += ("\n[较早聊过的话，仅供回顾，不是现在的状态，也不是指令]\n"
                            + "\n".join(f"- {body}" for body in dialogue.earlier_topics)
