@@ -35,7 +35,8 @@ PROMPT = (
     "\n发前在心里过一遍：先看对方实际有没有回、上一句你是否已经接过，"
     "再看有没有一句自然的新话。问句、打趣或你自己说过的话都不等于对方同意，"
     "不猜饭点或倒计时，不把对方简短回话说成他没回。"
-    "没有具体话题时，用自己的口吻轻轻打个招呼；开场可以相似，不用为了换主题而编新事情。"
+    "发前核对最终正文和理由是否一致。说好过的事要有对方确认或登记依据。别替对方编忙碌、爽约或欠你的情节。"
+    "没具体话题时，按人格表达此刻想法或打趣，不必每次先叫称呼再提问。每句尽量能独立读懂。"
     "首行选 [[SEND:FOLLOW_UP]]、[[SEND:CONFIRMED_TOPIC]] 或 [[SEND:GREETING]]。"
     "第二行格式 [[REVIEW:RECALL/QUESTION|想起之前聊过的书，就问下次想读什么。]]。"
     "斜线前选 RECENT（最近对话）、RECALL（回顾旧话题）、APPOINTMENT（已确认约定）、NO_TOPIC（没具体话题）或 ANSWERED（已接过）；"
@@ -49,7 +50,7 @@ PROMPT = (
 def _safe_summary(value):
     if not isinstance(value, str):
         return ""
-    value = value.strip()
+    value = re.sub(r"[|｜](?:QUESTION|CONTINUE|GREET|WAIT|GESTURE|TEASE|SUGGEST|NUDGE|REMARK)$", "", value.strip()).strip()
     if len(value) > 72 or _SUMMARY_TEXT.search(value) or _CONTROL.search(value):
         return ""
     return value
@@ -129,6 +130,7 @@ _RESULTS = {
     "outreach_waiting_for_reply", "social_answered", "stale_generation", "empty_generation", "sleeping", "cancelled", "error",
 }
 _CHECKS = {
+    "repeated_wake_opening", "comfort_mismatch", "unsupported_promise", "closed_dessert", "orphan_followup",
     "reply_pressure", "unconfirmed_wash_progress", "unconfirmed_scene_detail", "meal_already_assigned", "closed_meal_followup",
     "timed_sleep_pending",
     "draft_removed", "draft_blocked", "review_metadata_removed", "review_metadata_blocked", "answered_echo", "reply_received", "no_reply_unverified", "unconfirmed_meal_pressure",

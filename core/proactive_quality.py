@@ -486,19 +486,23 @@ _SCENE_TAIL = re.compile(
 )
 _OLD_SCENE = re.compile(r"以后|下回|刚才.{0,5}(?:说|聊|提)|之前.{0,5}(?:说|聊|提)|以前|每次|平时|(?:要|等).{0,12}的?时候")
 _NAMED_MEAL = re.compile(r"(?P<breakfast>早[饭餐])|(?P<lunch>[午中][饭餐])|(?P<dinner>晚[饭餐])")
-_MEAL_DISH = r"蛋炒饭|炒饭|米饭|饭菜|饺子|面条|汤面|泡面|面(?![包粉前子条对试临])|汉堡"
+_MEAL_DISH = r"蛋炒饭|炒饭|米饭|饭菜|饺子|面条|汤面|泡面|面(?![包粉前子条对试临])|汉堡|三明治"
 _MEAL_TOPIC_QUERY = re.compile(r"(?:想|要|打算)?吃(?:什么|点什么|啥)")
 _MEAL_RETRACT = re.compile(r"(?:取消这顿|不用.{0,6}(?:做|弄|炒|煮)|不吃(?:饭|[早午晚][饭餐])?了|换成外卖)")
 _MEAL_DONE = re.compile(
-    rf"^(?:我|我们)?(?:刚刚|刚|已经|都|总算)?(?:这顿|(?:[早午中晚][饭餐]|{_MEAL_DISH}))?"
-    rf"(?:吃完(?:了)?(?:饭|{_MEAL_DISH})?|吃过了|吃好了|吃饱了)[了呀呢喵欸啊咯啦哦!]*$"
+    rf"^(?:我|我们|咱俩)?(?:刚刚|刚|已经|都|总算)?(?:一起|一块)?(?:这顿|(?:[早午中晚][饭餐]|{_MEAL_DISH}))?"
+    rf"(?:吃完(?:了)?(?:饭|{_MEAL_DISH})?|吃了|吃过了|吃好了|吃饱了)[了呀呢喵欸啊咯啦哦!]*$"
 )
 _MEAL_RESUMED = re.compile(
     rf"^(?:我|我们)?(?:现在|刚刚|刚|还|已经)?"
-    rf"(?:(?:在吃|开始吃|开吃|吃上)(?:{_MEAL_DISH}|[早午晚][饭餐]|饭)?|(?:没|没有)吃完(?:{_MEAL_DISH}|饭)?)"
+    rf"(?:(?:正在吃|在吃|开始吃|开吃|吃上)(?:{_MEAL_DISH}|[早午晚][饭餐]|饭)?|(?:没|没有)吃完(?:{_MEAL_DISH}|饭)?)"
     r"[了呀呢喵欸啊咯啦哦]*$"
 )
 _KITCHEN_ENTRY = re.compile(r"进(?:不进|来|厨房)|要不要过来|到底过不过来")
+_MISSED_MEAL_OFFER = re.compile(
+    r"(?:你|哥哥|姐姐)?(?:要是|如果|假如|要不然|要不)?(?:还|都)?没(?:有)?吃(?:早饭|午饭|晚饭|饭)?"
+    r"(?!完|过这|过那|过这种|过这个)(?:的话|[，,。！？!?\s]|我给|我帮|就|$)"
+)
 _MEAL_PROGRESS_QUESTION = re.compile(
     rf"^(?:(?:你|哥哥|姐姐)[～~…\s]*)?"
     rf"(?:(?:午饭|晚饭|早饭|早餐|午餐|晚餐|{_MEAL_DISH}|饭)?"
@@ -660,6 +664,12 @@ def check_scene_facts(text, scene, user_turns, *, meal=None, facts=None, now=Non
         pieces = []
         visible = _QUOTED.sub(lambda m: " " * len(m[0]), sentence)
         safe = _FICTIONAL.search(visible.strip())
+        if (meal.phase == "finished" and not safe and _MISSED_MEAL_OFFER.search(visible)
+                and meal.applies(visible, now) and re.search(r"我(?:来|给|去|帮)|给你|一起吃|要不要|吃点", visible)
+                and not re.search(r"明天|昨天|下次|他没吃|她没吃|我没吃|我还没吃", visible)):
+            reasons.add("closed_meal_followup")
+            rejected = True
+            continue
         missing_heat = (not (safe or _IMAGINED.search(visible))
                         and any(not _confirmed_scene_fact(visible, hit, objects) for hit in _HEATING.finditer(visible)))
         for match in re.finditer(r"[^，,、]+", sentence):

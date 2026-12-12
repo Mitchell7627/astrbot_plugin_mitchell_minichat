@@ -52,6 +52,7 @@ from .splitter import calc_delay, explicit_short_lines, normalize_escapes, split
 from .decisions import DecisionLog, clip_text
 from .proactive_review import PROMPT as PROACTIVE_REVIEW_PROMPT, ProactiveReview
 from . import proactive_quality as quality
+from . import outreach_context
 from .reply_guard import clean_history, inspect_proactive_text, inspect_text
 from .appointment import (
     DEFAULT_EVENTS,
@@ -152,6 +153,7 @@ class _ProactiveInput:
     earlier_topics: tuple = ()
     repeated_status: bool = False
     state: _ProactiveState | None = None
+    cues: outreach_context.Cues = outreach_context.Cues()
 
 
 class Runner:
@@ -3111,8 +3113,8 @@ class Runner:
                                             "reason": "用户明确澄清当前没有洗澡"}})
                 return self._mask_span(text, clause.start(), clause.end())
             phrasing = re.fullmatch(
-                r"(?:我(?:已经|刚刚)?|已经|刚刚)?"
-                r"(吃完(?:饭)?|洗完(?:澡)?|到|(?:快要?|马上(?:就)?|就要)(?:下课|下班|散会|收工|考完|吃完|洗完))"
+                r"(?:我们|我|咱俩)?(?:已经|刚刚|刚|都)?(?:一起|一块)?"
+                r"(吃完(?:饭)?|吃过了|吃了|洗完(?:澡)?|到|(?:快要?|马上(?:就)?|就要)(?:下课|下班|散会|收工|考完|吃完|洗完))"
                 r"[了啦咯喽哦呀喵呢]*", value,
             )
             if not phrasing:
@@ -3137,7 +3139,7 @@ class Runner:
                     ("已经吃完", "eating") if signal.startswith("吃") else ("已经洗完澡", "shower")
                 )
                 matches_event = name == target or target == "eating" and name == "cooking"
-                if matches_event:
+                if matches_event and (target != "eating" or event.get("subject") != "her"):
                     self.store.pop(umo, "active_event")
                     self._sync_together_until(umo, closing=True)
                 if not name or matches_event:
@@ -4094,8 +4096,10 @@ class Runner:
             if stamp and stamp.timestamp() >= since
         ), key=lambda turn: turn[1], reverse=True))
         state = self._capture_proactive_state(umo, cid, now.timestamp(), turns=turns, meal_turns=turns_for_meal)
+        cues = outreach_context.cues(turns_for_meal, now, self.store.get(umo, "last_proactive_delivery") or {},
+                                     cid, state.replied)
         return _ProactiveInput(history, block, turns, scheduled, outreach, earlier,
-                               self._recent_proactive_status(umo, cid, all_history or history, now), state)
+                               self._recent_proactive_status(umo, cid, all_history or history, now), state, cues)
 
     def _reply_receipt(self, umo, turns, *, cid, now):
         scope = self.store.get(umo, "scene_conversation") or {}
@@ -4165,7 +4169,8 @@ class Runner:
                 clean, _ = inspect_text(body)
                 if clean:
                     replies.append(clean)
-        return polished, reasons
+        cues = dialogue.cues if isinstance(dialogue, _ProactiveInput) else outreach_context.Cues()
+        return outreach_context.finish(polished, reasons, cues, turns, appointments, now)
 
     @staticmethod
     def _ground_appointment_reply(item, shot, text, now):
@@ -4213,6 +4218,7 @@ class Runner:
                         self.store.set(umo, "proactive_recent", recent[-8:])
                         self.store.set(umo, "last_proactive_delivery", {
                             "cid": cid, "at": sent_at, "status_question": quality.asks_generic_status(sent_text),
+                            **outreach_context.delivery_cues(sent_text),
                         })
                         self.store.save()
                         self._note_proactive("sent_" + report.get("delivery_status", "partial"))
@@ -4404,6 +4410,10 @@ class Runner:
                     result["reason"] = "clock_conflict"
                     self._note_proactive("clock_conflict")
                     return result
+            elif reminding and "手机" in text:
+                recent = await self._proactive_input(umo, cid, datetime.now())
+                text = outreach_context.clean_sleep(text, recent.user_turns, datetime.now()) or (
+                    "时间到了，早点休息吧。" if timed_at else "困了就先歇会儿吧。")
             sent_text = await self.deliver(umo, text, cid=cid, guard=can_send, report=result,
                                            scene=snapshot[0] if ordinary else None,
                                            **({"authored_text": authored_text} if authored_text is not None else {}))
@@ -4547,6 +4557,7 @@ class Runner:
                            + "\n[回顾素材结束] 可以说之前提过什么，别续演旧动作或说东西现在还在。")
             if dialogue.outreach == "persona_greeting":
                 prompt += "\n没有可承接的具体事情。按角色提示词说一句自然的问候就好，不编新的事实或场景。"
+            prompt += dialogue.cues.prompt()
             prompt += PROACTIVE_REVIEW_PROMPT
 
         provider = self.context.get_using_provider(umo=umo)

@@ -223,6 +223,8 @@
     sleeping: "进入睡眠免打扰", cancelled: "本轮已取消", error: "处理异常",
   };
   const reviewChecks = {
+    repeated_wake_opening: "避免重复起床话题", comfort_mismatch: "倾诉后移除索取安慰或承诺的内容", unsupported_promise: "共同约定缺少依据",
+    closed_dessert: "甜点已结束或没有待补依据", orphan_followup: "前文已移除，后句指代不明",
     review_metadata_removed: "已分离自检标签和发送正文", review_metadata_blocked: "自检格式有误，已拦截",
     draft_removed: "已去掉草稿", draft_blocked: "整条草稿已拦截", answered_echo: "已去掉重复的接话",
     reply_received: "你已经回过，去掉「没理我」", no_reply_unverified: "没有记录能证明未回复",
@@ -263,7 +265,7 @@
       return `<article class="card review-row">
         <div class="card-head"><h3>${esc(time)}</h3><span class="badge ${sent ? "ok" : "warn"}">${esc(status)}${sent || planned ? ` · ${sent}/${planned} 段` : ""}</span></div>
         <div class="note">${esc(route)} · ${esc(reviewModel[item.model] || "未分类")}</div>
-        ${rationale ? `<p class="review-summary"><strong>她的说明：</strong>${esc(rationale)}</p>` : ""}
+        ${rationale ? `<p class="review-summary"><strong>生成时的简述：</strong>${esc(rationale)}</p>` : ""}
         <div class="note">程序核对：${esc(reviewReasons[item.reason] || "已结束")}</div>
         ${segmentSteps.length ? `<div class="note">${esc(segmentSteps.join(" → "))}</div>` : ""}
         ${details.length ? `<ul>${details.map((detail) => `<li>${esc(detail)}</li>`).join("")}</ul>` : ""}
