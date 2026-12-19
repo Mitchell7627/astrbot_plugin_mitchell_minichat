@@ -11,7 +11,7 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -52,7 +52,7 @@ from .splitter import calc_delay, explicit_short_lines, normalize_escapes, split
 from .decisions import DecisionLog, clip_text
 from .proactive_review import PROMPT as PROACTIVE_REVIEW_PROMPT, ProactiveReview
 from . import proactive_quality as quality
-from . import outreach_context, outreach_flow
+from . import outreach_context, outreach_flow, rhythm
 from .proactive_review import blocked_format
 from .reply_guard import clean_history, inspect_proactive_text, inspect_text
 from .appointment import (
@@ -156,6 +156,9 @@ class _ProactiveInput:
     state: _ProactiveState | None = None
     cues: outreach_context.Cues = outreach_context.Cues()
     flow: outreach_flow.Flow = outreach_flow.Flow()
+    rhythm_prompt: str = ""
+    evidence: dict = field(default_factory=dict)
+    conversation: str = ""
 
 
 class Runner:
@@ -599,6 +602,8 @@ class Runner:
         eng = self.engine_cfg
 
         event = self._active_event(umo)
+        if event and event.get("outreach_turn_seq") == self.store.get(umo, "turn_seq", 0):
+            event = None
         event_weight = None
         label = (event.get("label") if isinstance(event, dict) else None) or "无"
 
@@ -609,6 +614,8 @@ class Runner:
             now_ts = time.time()
             if expires > now_ts:
                 window_sec = max(60, int(expires - now_ts))
+                if event.get("learned_days") and window_sec > lo + 90:
+                    window_sec -= 90
                 # 刚发过一条时，事件剩下的时间若连最短间隔都不够，就放弃「卡在事件里」：
                 # 宁可这条不落在事件内，也不要 1 分钟后又冒一条（12:43 那次连发两条
                 # 「碗还搁桌上」「碗都收完了」就是这么来的）。
@@ -819,6 +826,14 @@ class Runner:
     # ------------------------------------------------------------------
     # 事件与在场状态
     # ------------------------------------------------------------------
+    def _learn_enabled(self, umo):
+        return bool(self.engine_cfg.get("learn_rhythm", True))
+
+    def _duration(self, umo, name, now, ttl, subject):
+        if subject in ("self", "together") and self._learn_enabled(umo):
+            return rhythm.window(self.store.get(umo, "rhythm") or {}, name, now, ttl)
+        return ttl, 0
+
     def _active_event(self, umo: str):
         event = self.store.get(umo, "active_event")
         if not isinstance(event, dict):
@@ -842,6 +857,11 @@ class Runner:
                    hit_idx: int | None = None, kw_len: int = 0, *, confirmed=True) -> None:
         now = time.time()
         ttl = self.engine.ttl_for(rule)
+        subject = self._event_subject(source_text or keyword, hit_idx, kw_len)
+        if confirmed:
+            ttl, days = self._duration(umo, rule.get("name"), now, ttl, subject)
+        else:
+            days = 0
         # 记下事件介入前的原排程：事件结束后用它判断「恢复原计划」还是「重抽」
         prev_next = float(self.store.get(umo, "next_at", 0) or 0)
         if prev_next > 0:
@@ -858,7 +878,8 @@ class Runner:
             "name": rule.get("name"),
             "label": rule.get("label") or rule.get("name"),
             "keyword": keyword,
-            "subject": self._event_subject(source_text or keyword, hit_idx, kw_len),
+            "subject": subject,
+            **({"learned_days": days} if days else {}),
             "boost": boost,
             "boost_budget": budget,
             "boost_used": 0,
@@ -2999,6 +3020,9 @@ class Runner:
         self._message_text = text
         if not text:
             return False
+        if umo in self.sessions() and self._learn_enabled(umo):
+            at = time.time()
+            rhythm.learn(self.store, umo, [(text, at)], at)
         # 每条消息一个序号：语义识别是异步的，回来时要靠它判断结果是否已经过期
         self.store.set(umo, "turn_seq", _as_int(self.store.get(umo, "turn_seq"), 0) + 1)
         before = self._snapshot(umo)
@@ -3510,6 +3534,14 @@ class Runner:
             event["subject"] = self._event_subject(
                 text, md.get("idx"), len(md.get("kw") or "")
             )
+            ttl, days = self._duration(umo, event["name"], now, ttl, event["subject"])
+            if days:
+                event["learned_days"] = days
+                # A progress update is not a new 40-minute meal. Allow a small
+                # extension only when a user explicitly confirms it is ongoing.
+                event["expires_at"] = max(now + min(5, ttl)*60, event.get("started_at", now) + ttl*60)
+            else:
+                event.pop("learned_days", None)
             event["keyword"] = md.get("kw") or event.get("keyword")
             event["confirmed"] = True
             event.pop("unconfirmed_source", None)
@@ -3879,6 +3911,8 @@ class Runner:
         if isinstance(previous, dict) and previous.get("id") == cid:
             return
         self.invalidate_turn(umo)
+        if isinstance(previous, dict) and previous.get("id") != cid:
+            self.store.pop(umo, "rhythm")
         for key in self.SCENE_KEYS:
             self.store.pop(umo, key)
         self.store.set(umo, "scene_conversation", {"id": cid, "since": time.time()})
@@ -4109,8 +4143,22 @@ class Runner:
         cues = outreach_context.cues(turns_for_meal, now, self.store.get(umo, "last_proactive_delivery") or {},
                                      cid, state.replied)
         flow = outreach_flow.build(self.store.get(umo, "proactive_recent", []), cid, turns_for_meal, now)
+        if scheduled and self._learn_enabled(umo) and self._has_current_scene(umo, cid):
+            prior = self.store.get(umo, "rhythm") or {}
+            if not prior.get("seeded") and all_history:
+                history_turns = ((body, at.timestamp()) for body, at in
+                                 self._proactive_plan_evidence(all_history[-3000:]) if at)
+                rhythm.seed(self.store, umo, history_turns, now.timestamp())
+        active = self._confirmed_event(umo, cid, now.timestamp())
+        row = (self.store.get(umo, "rhythm") or {}) if self._has_current_scene(umo, cid) else {}
+        hint, evidence = rhythm.context(row, cid, active, turns_for_meal, now.timestamp(), self._learn_enabled(umo))
+        if active and active.get("subject") == "her":
+            evidence.update(activity=active.get("name"), remaining=int((active["expires_at"]-now.timestamp())/60))
+        evidence.update(presence=state.scene[0], subject=state.scene[2], phase=state.scene[3],
+                        turn_count=len(turns), plans=len(state.appointments), recalled=len(earlier),
+                        answered=state.replied, comfort=cues.comfort, arrived=cues.arrived)
         return _ProactiveInput(history, block, turns, scheduled, outreach, earlier,
-                               self._recent_proactive_status(umo, cid, all_history or history, now), state, cues, flow)
+                               self._recent_proactive_status(umo, cid, all_history or history, now), state, cues, flow, hint, evidence, cid)
 
     def _reply_receipt(self, umo, turns, *, cid, now):
         scope = self.store.get(umo, "scene_conversation") or {}
@@ -4187,7 +4235,13 @@ class Runner:
                 if clean:
                     replies.append(clean)
         cues = dialogue.cues if isinstance(dialogue, _ProactiveInput) else outreach_context.Cues()
-        return outreach_context.finish(polished, reasons, cues, turns, appointments, now)
+        polished, reasons = outreach_context.finish(polished, reasons, cues, turns, appointments, now)
+        if polished and umo and isinstance(dialogue, _ProactiveInput) and not getattr(dialogue, "meal", None):
+            blocked = rhythm.check(polished, self.store.get(umo, "rhythm") or {},
+                                   dialogue.conversation, now.timestamp(), self._learn_enabled(umo))
+            if blocked:
+                return "", reasons | {blocked}
+        return polished, reasons
 
     @staticmethod
     def _ground_appointment_reply(item, shot, text, now):
@@ -4234,6 +4288,7 @@ class Runner:
                         record = quality.fingerprint(sent_text, sent_at, scene)
                         if cid:
                             record.update(outreach_flow.features(sent_text, cid))
+                            rhythm.remember(self.store, umo, cid, sent_text, sent_at)
                         recent.append(record)
                         self.store.set(umo, "proactive_recent", recent[-8:])
                         features = outreach_context.delivery_cues(sent_text)
@@ -4278,6 +4333,7 @@ class Runner:
         shot, appt_at, appt_id = None, None, None
         review_route, model_review, review_checks = None, "not_needed", set()
         review_summary = review_outline = ""
+        dialogue = None
         authored_text = None
         timed_at, timed_state = 0.0, None
         try:
@@ -4369,8 +4425,16 @@ class Runner:
             ordinary = not reminding and not shot
             dialogue = None
             if ordinary:
+                active = self._active_event(umo)
+                if active and active.get("outreach_turn_seq") == seq and self._has_current_scene(umo, cid):
+                    result["reason"] = "event_followup_wait"
+                    review_route = "topic"
+                    return result
                 dialogue = await self._proactive_input(umo, cid, datetime.now(), scheduled=True)
                 review_route = dialogue.outreach
+                if getattr(dialogue, "meal", None):
+                    for key in ("preference", "preference_days"):
+                        dialogue.evidence.pop(key, None)
                 if not can_send():
                     result["reason"] = "stale_generation"
                     self._note_proactive("stale_generation")
@@ -4476,6 +4540,9 @@ class Runner:
                 # 事件期间开过口：事件结束时按「插队已发生」处理（恢复原排程）
                 if current and self._active_event(umo) is not None:
                     self.store.set(umo, "event_hit", True)
+                    active = self._active_event(umo)
+                    if ordinary and active and active.get("learned_days") and self._has_current_scene(umo, cid):
+                        active["outreach_turn_seq"] = seq
                 self.store.save()
             elif shot and result["reason"] != "stale_generation" and can_send():
                 self._appointment_fail(umo, shot, appt_at, appt_id)
@@ -4497,6 +4564,7 @@ class Runner:
                 self.mark_sleep_reminded(umo, timed=True)
             if review_route:
                 self.proactive_review.add({"at": time.time(), "umo": umo, "route": review_route,
+                                           "evidence": dialogue.evidence if isinstance(dialogue, _ProactiveInput) else {},
                                            "model": model_review, "summary": review_summary, "outline": review_outline,
                                            "checks": sorted(review_checks), **result})
             if self.started and reschedule_needed and self._result_current(umo, seq):
@@ -4588,6 +4656,9 @@ class Runner:
                 prompt += "\n没有可承接的具体事情。按角色提示词说一句自然的问候就好，不编新的事实或场景。"
             prompt += dialogue.cues.prompt() + dialogue.flow.note()
             prompt += "\n按时间戳回顾，分清是谁说的。聊天停下来不等于人走了或还醒着。收尾时说清指代。"
+            if not getattr(dialogue, "meal", None) and dialogue.rhythm_prompt:
+                prompt += "\n" + dialogue.rhythm_prompt
+            dialogue.evidence["persona_loaded"] = bool(system_prompt)
             prompt += PROACTIVE_REVIEW_PROMPT
 
         provider = self.context.get_using_provider(umo=umo)

@@ -278,11 +278,15 @@ async def test_neutral_idle_episode_uses_persona_and_configured_unanswered_cap(p
     assert (await r._fire(umo))["sent"]
     assert plugin.context.send_message.await_args.args[1].get_plain_text() == preview["segments"][0]
     clock.now += 65
-    assert (await r._fire(umo))["sent"]  # Identical wording no longer blocks a later attempt.
+    assert not (await r._fire(umo))["sent"]
+    assert plugin.store.get(umo, "unanswered") == 1
+    provider.text_chat.return_value = SimpleNamespace(completion_text="[[SEND:GREETING]]\n一起选首歌好不好喵")
+    clock.now += 65
+    assert (await r._fire(umo))["sent"]
     assert (await r._fire(umo))["reason"] == "unanswered_limit"
     assert all(call.kwargs["system_prompt"] == "TEST_PERSONA" for call in provider.text_chat.await_args_list)
-    assert provider.text_chat.await_count == 3  # Preview plus two scheduled sends.
-    assert notes.count("model_request") == 2
+    assert provider.text_chat.await_count == 4  # Preview, two sends, and a blocked duplicate.
+    assert notes.count("model_request") == 3
     assert plugin.store.get(umo, "unanswered") == plugin.context.send_message.await_count == 2
 
 

@@ -313,3 +313,90 @@ textarea.input{min-height:110px;resize:vertical;line-height:1.6}
 @media (max-width:640px){
   .sleep-charts{grid-template-columns:1fr}
 }
+
+/* Readable dashboard. Keep the existing control IDs and keyboard order. */
+:root {
+ --bg:#f4f6f1;--bg-elev:#fbfcfa;--surface:#fff;--surface-2:#f3f7f4;--surface-3:#e2efe8;
+ --line:#cadbd2;--line-soft:#d4e1d8;--line-strong:#87a69b;--fg:#173831;--fg-2:#38554d;--fg-3:#4b665e;
+ --ok:#0c7254;--warn:#945007;--danger:#aa2f35;--shadow:0 5px 18px #18383109;
+ --base:17px; color-scheme:light;
+}
+:root.large {--base:21px}
+body,.view,.input,.btn,.btn.sm,.tab,.field input,.field select,.field textarea,button,select,input,textarea,summary {font-size:var(--base);line-height:1.55}
+.main{scroll-padding:20px; padding:22px 18px 56px}
+.view{max-width:1080px;margin:0 auto}
+.app .note,.app .muted,.app .mono,.app .badge,.app .log-row,.app .field label,.app .hint,.app .review-summary,.app .k,.app .s,.app .toast{font-size:calc(var(--base) - 1px);line-height:1.65}
+.app h2,.app h3{font-size:calc(var(--base) + 3px);font-weight:720}
+.app .card{padding:21px;border-radius:19px;box-shadow:var(--shadow);min-width:0;overflow-wrap:anywhere}
+.app .btn,.app .tab, .app .input:not(textarea),.app summary{min-height:46px;height:auto;cursor:pointer}
+.app .btn,.app .tab{border-radius:13px;padding:9px 16px;font-weight:650}
+.app .tab.active,.app .btn:not(.ghost):not(.danger),.app .preset.active,.app .fab{background:#146451;color:white;border-color:#146451}
+.app .btn:not(.ghost):hover,.app .tab.active:hover{background:#114a3d}
+.app .btn.ghost{background:#fff;color:#185342}
+.app .btn.ghost:hover{background:#e0f2e9}
+.app .btn.danger{color:var(--danger);background:#fff7f5}
+.app :focus-visible{outline:3px solid #b35a14;outline-offset:3px}
+.app .tab{flex-shrink:0}
+.app .topbar,.app .tabs{padding-inline:max(16px,calc((100vw - 1080px)/2));gap:8px}
+.app .tabs{flex-wrap:wrap;overflow:visible}
+.app .brand strong{font-size:calc(var(--base) + 2px)}
+.app .top-actions #panel-url{display:none}
+.app .switch input:checked{background:#11745e}
+.app .switch input:checked::after{background:white}
+.app input[type=checkbox]:not(.switch input){width:23px;height:23px;vertical-align:middle;accent-color:#146451}
+.app input,.app textarea,.app select{max-width:100%;min-width:0}
+.app .grid.cards{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
+.app .card-head,.app .row,.app .topbar{flex-wrap:wrap}
+.app .bar.event,.app .sw.event{background:#188064}
+.app .bar.base,.app .sw.base{background:#627c91}
+.app .stat .v{font-size:calc(var(--base) + 8px)}
+.app #ov-cards{grid-template-columns:repeat(auto-fit,minmax(145px,1fr))}
+#today,.home-pair {display:grid;gap:16px}
+.home-pair{grid-template-columns:1fr 1fr}
+.welcome{border-radius:23px;display:flex;justify-content:space-between;gap:12px;align-items:center;padding:26px 32px;background:#def2e8;color:#164e41}
+.welcome svg{width:27%;max-width:212px;flex-shrink:0}
+.app .welcome h2{font-size:calc(var(--base) + 16px);margin:4px 0;font-variant-numeric:tabular-nums}
+.welcome .btn,#today .row{margin-top:15px}
+#today .value{font-size:calc(var(--base) + 6px);font-weight:700;margin:7px 0}
+#today .note{margin:6px 0}
+.learned{margin:8px 0;list-style:none;padding:0}
+.learned li{display:grid;grid-template-columns:1fr 1.1fr 1fr;gap:6px;padding:11px 0;border-bottom:1px solid var(--line-soft)}
+.learned li span{text-align:right;color:var(--fg-2)}
+.cues{display:flex;gap:8px;padding:0;flex-wrap:wrap;list-style:none;margin:8px 0}
+.cues li{background:#eaf5ed;padding:6px 12px;border-radius:9px;font-size:calc(var(--base) - 1px)}
+.review-row .step{margin-top:16px;margin-bottom:6px;font-weight:700;color:#125f4e}
+.app .review-summary{background:#f1f5ef;border-left:4px solid #69a08b;padding:10px 14px;color:var(--fg)}
+.app .review-row .note{color:var(--fg-2)}
+.app .toast,.app .overlay .dialog{background:#fff;color:var(--fg);border:1px solid var(--line)}
+.app details>summary{padding:10px 0;color:#145847;font-weight:600}
+.app .view>*,.app .row>*,.app .grid>*,.app .topbar>*{min-width:0}
+@media(max-width:760px){
+ .app .tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:6px 9px}
+ .app .tab{white-space:normal;padding:5px 2px;min-height:44px}
+ .app .topbar{padding:7px 12px;height:auto}
+ .app #status-text{display:none}
+ .app .top-actions{gap:4px}
+ .app .top-actions .btn{padding:6px 9px}
+ .main{padding:12px 10px 58px}
+ .app .card,.welcome{padding:16px}
+ .app .welcome h2{font-size:calc(var(--base) + 7px)}
+ .home-pair,.app .grid.cards{grid-template-columns:minmax(0,1fr)}
+ .app .welcome svg{width:23%}
+ .app .view .input{max-width:100%}
+ .app .btn.sm{padding:8px 10px;white-space:normal}
+ .app .brand strong{font-size:var(--base)}
+ .app #ov-cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-height:510px){
+ .app{height:auto;min-height:100vh}
+ .app .main{overflow:visible}
+}
+
+.app .git-badge{display:inline-flex;position:static;max-width:100%;box-shadow:none;background:none;padding:0;border:0}
+.app .git-badge .git-link{display:none}
+.app #panel-build{padding:0!important;font-size:15px!important}
+.app [hidden]{display:none!important}
+.app .btn,.app input,.app select,.app .tab{touch-action:manipulation}
+.app .tab.active:not(:disabled){opacity:1}
+.app .btn.loading{color:transparent}
+@media(max-width:400px){.app .welcome svg{display:none}.app .topbar{flex-flow:row wrap}}

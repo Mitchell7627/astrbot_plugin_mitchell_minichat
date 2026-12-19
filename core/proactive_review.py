@@ -143,10 +143,12 @@ def read_draft(text):
 _ROUTES = {"topic", "catch_up", "persona_greeting", "greeting", "quiet", "social_answered"}
 _MODELS = {*_SEND.values(), *_SKIP.values(), "model_self_skip", "model_unreported", "model_bad_label", "not_needed"}
 _RESULTS = {
+    "event_followup_wait",
     "delivery", "proactive_self_skip", "proactive_filtered", "clock_conflict", "same_text", "similar_text", "same_topic",
     "outreach_waiting_for_reply", "social_answered", "stale_generation", "empty_generation", "sleeping", "cancelled", "error",
 }
 _CHECKS = {
+    "recent_line", "disliked_gesture",
     "unconfirmed_sleep_duration",
     "unconfirmed_proposal", "unconfirmed_hair", "command_tail", "same_topic", "unconfirmed_idle_guess", "unsolicited_sleep_nudge",
     "repeated_wake_opening", "comfort_mismatch", "unsupported_promise", "closed_dessert", "orphan_followup",
@@ -204,6 +206,21 @@ class ProactiveReview:
         for key in ("generated_segments", "filtered_segments", "split_segments"):
             if type(row.get(key)) is int:
                 normalized[key] = segments(key)
+        evidence = row.get("evidence")
+        if isinstance(evidence, dict) and evidence:
+            from .rhythm import ACTIONS, MOODS
+            enums = {"presence": ("away","together","unknown"), "subject":("self","together","her"),
+                     "phase":("active","returning","ending"), "activity": (*ACTIONS, "other"),
+                     "preference": (*MOODS, "like","open")}
+            safe = {k:v for k,v in evidence.items() if k in enums and v in enums[k]}
+            for name in ("elapsed","remaining","samples","turn_count","plans","recalled","preference_days"):
+                if type(evidence.get(name)) is int:
+                    safe[name] = min(1440,max(0,evidence[name]))
+            for name in ("answered","comfort","arrived","persona_loaded","declared"):
+                if type(evidence.get(name)) is bool:
+                    safe[name] = evidence[name]
+            if safe:
+                normalized["evidence"] = safe
         summary = _safe_summary(row.get("summary"))
         if summary:
             normalized["summary"] = summary

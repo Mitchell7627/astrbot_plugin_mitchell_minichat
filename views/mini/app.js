@@ -181,9 +181,70 @@
     });
     const n = list.length;
     if ($("#ov-count")) {
-      $("#ov-count").textContent = n ? `${n} 个会话，下面动作作用于选中的这个` : "还没有会话";
+      $("#ov-count").textContent = n ? `${n} 个会话 · 下方显示所选对象` : "还没有会话";
     }
     if ($("#prob-hint")) $("#prob-hint").textContent = n ? "概率按选中会话的当前状态计算" : "还没有会话";
+  }
+
+  const activityNames = {eating:"吃饭", cooking:"做饭", shower:"洗澡", working:"工作", study:"学习", gaming:"玩游戏", exercise:"运动", meeting:"开会", commute:"路上", movie:"看电影", nap:"午休", shopping:"购物", hosp:"就医", errand:"办事", date:"约会", drinking:"喝东西", other:"其他活动"};
+  const preferenceNames = {kiss:"亲亲",hug:"拥抱或贴贴",pat:"摸头",like:"常提到的喜好",open:"常用开头"};
+  const presenceNames = {together:"在一起",away:"在外面",unknown:"位置还不确定"};
+  const whoNames = {self:"你",her:"对方",together:"你们一起"};
+  function evidenceView(e) {
+    if (!e) return '<p class="note">这次没有保存具体场景。</p>';
+    const cues = [presenceNames[e.presence]];
+    if (e.activity) cues.push((whoNames[e.subject] || "") + "在" + activityNames[e.activity] +
+      (e.elapsed != null ? "，已经约" + e.elapsed + "分钟" : "") +
+      (e.remaining != null ? "，预计还剩" + e.remaining + "分钟" : ""));
+    if (e.activity) cues.push(e.declared ? "时长按你说过的习惯估算" : e.samples ? "时长参考了" + e.samples + "天记录" : "时长按当前设置估算");
+    if (e.arrived) cues.push("说过已到家");
+    if (e.comfort) cues.push("刚聊到烦心事");
+    if (e.turn_count) cues.push("近期有" + e.turn_count + "条用户消息");
+    if (e.recalled) cues.push("可回顾" + e.recalled + "个旧话题");
+    if (e.plans) cues.push("还有" + e.plans + "个约定");
+    if (e.answered === true) cues.push("上次主动后你回过消息");
+    if (e.answered === false) cues.push("暂未收到回复，不猜原因");
+    if (e.preference) cues.push("可参考" + preferenceNames[e.preference] + "（" + e.preference_days + "天有记录）");
+    if (e.persona_loaded != null) cues.push(e.persona_loaded ? "已提供角色提示词" : "未读取到角色提示词");
+    return '<ul class="cues">' + cues.filter(Boolean).map(x => '<li>'+esc(x)+'</li>').join("")+'</ul>';
+  }
+  function home(s) {
+    const host = $("#today");
+    $("#ov-umo").closest(".card").hidden = sessionList().length === 1;
+    const t = sessionList().find(v => v.umo === $("#ov-umo").value);
+    if (!t) {
+      host.innerHTML = '<div class="card"><h2>先添加一个聊天对象</h2><p>到「聊天安排」添加会话，就能看到她什么时候会来找你。</p><button class="btn" data-go="tasks">去添加</button></div>';
+      return;
+    }
+    const p = s.rhythm?.[t.umo] || {};
+    const eng = state.config?.custom_engine || {};
+    const here = t.away?.active ? "away" : t.together?.active ? "together" : "unknown";
+    const ev = t.event && t.event.expires_at > s.now ? t.event : null;
+    const when = t.scheduled && t.next_at ? new Date(t.next_at * 1000).toLocaleString("zh-CN",{hour12:false,month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",timeZone:"Asia/Hong_Kong"}) : "暂无安排";
+    const muted = t.sleep?.state === "sleeping";
+    const activity = !ev ? "暂时没有确认的活动" : (ev.confirmed === false ? "还在确认 · " : (whoNames[ev.subject] || "") + "在") + ev.label;
+    const about = !ev ? "有新消息时会再判断。" : (ev.learned_days===-1 ? "按你说的时长" : ev.learned_days ? "按" + ev.learned_days + "天记录" : "按设置") + "估计还有" + Math.ceil((ev.expires_at-s.now)/60) + "分钟。";
+    const btn = (op,label) => '<button class="btn ghost" data-act="task" data-op="'+op+'" data-umo="'+esc(t.umo)+'">'+label+'</button>';
+    const rhythmList = (p.durations || []).map(d => '<li>'+esc(d.name)+'<b>'+(d.minutes ? '约 '+d.minutes+' 分钟' : '还在学习')+'</b><span>'+(d.declared?'你说过的时长':d.days+' 天记录')+'</span></li>');
+    const prefs = (p.habits||[]).map(h => '<li>'+esc(h.name)+'<b>互动偏好</b><span>'+h.days+' 天出现</span></li>');
+    host.innerHTML = `<section class="welcome">
+      <div><div class="eyebrow">${!s.plugin.enable ? "已关闭" : muted ? "休息中 · 暂不打扰" : "下次看看 · 香港时间"}</div>
+      <h2>${!s.plugin.enable ? "主动聊天已关闭" : esc(when)}</h2>
+      <p>${muted ? "醒来后再看情况。" : !t.scheduled ? "查看聊天安排，了解暂停的原因。" : "她会先看当时的情况，再决定要不要来聊天。"}</p>
+      <button class="btn" data-go="review">查看发前自检 <span aria-hidden="true">→</span></button></div>
+      <svg viewBox="0 0 205 148" aria-hidden="true"><circle cx="101" cy="73" r="66" fill="#c1e9d9"/><g stroke="#21584d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"><path fill="#fff9ed" d="M52 53 L54 19 L84 38 Q103 32 123 38 L152 20 L153 57 Q179 107 137 119 Q103 131 64 116 Q27 100 52 53Z"/><path d="M72 72 q6 -9 13 0 M119 72 q6 -9 13 0 M91 84 q6 8 11 0 q6 8 11 0" fill="none"/><path d="M52 77 l-19 -4 m20 12 -20 4 M152 77 l18 -4 m-19 12 19 4" fill="none"/></g><g fill="#f28465"><ellipse cx="70" cy="83" rx="9" ry="5"/><ellipse cx="134" cy="83" rx="9" ry="5"/><path d="M162 21 C153 5 139 23 162 35 C186 18 170 6 162 21"/></g></svg>
+      </section><div class="home-pair"><section class="card"><h3>你们在哪儿</h3><p class="value">${presenceNames[here]}</p>
+      <p class="note">${here==="away" ? "依据 · "+esc(t.away.reason||"外出记录") : "如果不对，点一下就能改。"}</p>
+      <div class="row wrap gap8">${here==="together"?btn("clear-together","先不确定"):btn("together","在一起")}${here==="away"?btn("clear-away","已回来"):btn("away","在外面")}</div></section>
+      <section class="card"><h3>现在在做什么</h3><p class="value">${esc(activity)}</p><p class="note">${esc(about)}</p>
+      <div class="row wrap gap8">${ev?btn("clear-event","已经结束"):""}<button class="btn ghost" data-go="tasks">看聊天安排</button></div></section></div>
+      <section class="card"><h3>她记住的习惯</h3><p class="note">${eng.learn_rhythm===false ? "已停止学习，保留以前的统计。" : "只参考近 45 天。至少 3 天时长接近才会采用，猜不准就按设置来。"}</p>
+      <ul class="learned">${prefs.join("")}${rhythmList.join("")}</ul>
+      <p class="note">${p.other ? "另有 "+p.other+" 种常用开头或喜好，合适时才参考。" : !rhythmList.length && !prefs.length ? "还在了解你，正常聊天就好。" : ""}</p>
+      <div class="row wrap gap8"><button class="btn ghost" data-act="rhythm-toggle">${eng.learn_rhythm===false?"继续学习":"暂停学习"}</button>
+      ${$("#habits-form")?'<button class="btn ghost" data-go="habits">调整饭点</button>':""}</div></section>
+      <section class="card"><h3>约定提醒</h3><p class="note">${eng.enable_appointment===false?"约定提醒已关闭。":!eng.appointment_lead_enabled && !eng.appointment_followup_enabled ? "只在到点时提醒一次。":"可以关掉提前提醒和事后追问，保留到点提醒。"} 对所有会话生效。</p>
+      <div class="row wrap gap8"><button class="btn ghost" data-act="due-only">只在到点提醒</button><button class="btn ghost" data-go="config">更多设置</button></div></section>`;
   }
 
   function renderOverview() {
@@ -195,6 +256,7 @@
       build.textContent = `${s.plugin.version} · 有问题请到 GitHub 提 Issue`;
     }
     // 不再放「在场」：那是每个会话各自的状态，多个会话时没法用一个值表达
+    home(s);
     const cards = [
       ["会话", s.summary.sessions, "已配置监听"],
       ["已排程", s.summary.scheduled, "有倒计时的任务"],
@@ -216,6 +278,7 @@
     model_bad_label: "自检标签无法读取", model_unreported: "未返回自检标签，按程序规则核对", not_needed: "未调用模型",
   };
   const reviewReasons = {
+    event_followup_wait: "本次活动已跟进，等待新的进展",
     delivery: "完成发送检查", proactive_self_skip: "模型选择跳过或标签异常", proactive_filtered: "核对后没有可发送内容",
     clock_conflict: "与当前时间不符", same_text: "与近期消息重复", similar_text: "与近期消息相似", same_topic: "重复近期话题",
     outreach_waiting_for_reply: "已有主动消息，等对方回复", social_answered: "打趣已接过，没有新话题",
@@ -223,6 +286,7 @@
     sleeping: "进入睡眠免打扰", cancelled: "本轮已取消", error: "处理异常",
   };
   const reviewChecks = {
+    recent_line: "近一周发过相同的句子，这次不重复发", disliked_gesture: "避开明确说过不喜欢的互动",
     reply_pressure: "去掉催促回复的内容", unconfirmed_sleep_duration: "没有确认补睡时长",
     unconfirmed_proposal: "提议尚未确认，不追问决定",
     unconfirmed_hair: "近期没有头发仍湿的依据",
@@ -257,7 +321,7 @@
     const data = await api("GET", "proactive-review");
     const items = data.items || [];
     $("#review-list").innerHTML = items.length ? items.map((item) => {
-      const time = new Date(item.at * 1000).toLocaleString("zh-CN", { hour12: false });
+      const time = new Date(item.at * 1000).toLocaleString("zh-CN", { hour12: false, timeZone:"Asia/Hong_Kong" });
       const sent = item.delivered_segments, planned = item.planned_segments;
       const segmentSteps = [
         ["生成", item.generated_segments], ["核对后", item.filtered_segments], ["分段后", item.split_segments],
@@ -271,8 +335,12 @@
       const rationale = item.summary || (reviewBasis[basis] && reviewIntent[intent] ? reviewBasis[basis] + "，" + reviewIntent[intent] + "。" : "");
       return `<article class="card review-row">
         <div class="card-head"><h3>${esc(time)}</h3><span class="badge ${sent ? "ok" : "warn"}">${esc(status)}${sent || planned ? ` · ${sent}/${planned} 段` : ""}</span></div>
+        <div class="step">1 · 当时知道什么</div>
+        ${evidenceView(item.evidence)}
+        <div class="step">2 · 打算怎么聊</div>
         <div class="note">${esc(route)} · ${esc(reviewModel[item.model] || "未分类")}</div>
         ${rationale ? `<p class="review-summary"><strong>生成时的简述：</strong>${esc(rationale)}</p>` : ""}
+        <div class="step">3 · 最后怎么处理</div>
         <div class="note">程序核对：${esc(reviewReasons[item.reason] || "已结束")}</div>
         ${segmentSteps.length ? `<div class="note">${esc(segmentSteps.join(" → "))}</div>` : ""}
         ${details.length ? `<ul>${details.map((detail) => `<li>${esc(detail)}</li>`).join("")}</ul>` : ""}
@@ -327,8 +395,8 @@
       const togetherOn = !!(it.together && it.together.active);
       const awayOn = !!(it.away && it.away.active);
       const away = it.away
-        ? (it.away.active ? "离开：" + (it.away.reason || "—") : (togetherOn ? "在一起" : "在身边"))
-        : (togetherOn ? "在一起" : "在身边");
+        ? (it.away.active ? "离开：" + (it.away.reason || "—") : (togetherOn ? "在一起" : "位置还不确定"))
+        : (togetherOn ? "在一起" : "位置还不确定");
       const awayTitle = awayKw.length
         ? "命中离开关键词会显示「离开：原因」，回来会清掉；命中「一起/牵手」这类同行词会记为「在一起」"
         : "「在场状态」里还没填离开关键词，所以永远显示在身边";
@@ -427,7 +495,7 @@
           <button class="btn sm" data-act="task" data-op="send" data-umo="${esc(it.umo)}">立即发送</button>
           <button class="btn sm ghost" data-act="task" data-op="resched" data-umo="${esc(it.umo)}">重新排程</button>
           <button class="btn sm ghost" data-act="task" data-op="reset" data-umo="${esc(it.umo)}">重置计数</button>
-          <button class="btn sm ghost" data-act="task" data-op="clear-event" data-umo="${esc(it.umo)}">清除事件</button>
+          <button class="btn sm ghost" data-act="task" data-op="clear-event" data-umo="${esc(it.umo)}">结束活动</button>
           <button class="btn sm ghost" data-act="task" data-op="clear-sleep" data-umo="${esc(it.umo)}">清除睡眠</button>
           <button class="btn sm ghost" data-act="task" data-op="clear-appointment" data-umo="${esc(it.umo)}">清除约定</button>
           ${togetherOn
@@ -1014,7 +1082,7 @@
     },
     {
       section: "custom_engine", title: "事件感知", note: "改动后需重载插件",
-      paths: ["enable_event", "enable_llm_event", "llm_event_provider"],
+      paths: ["learn_rhythm", "enable_event", "enable_llm_event", "llm_event_provider"],
     },
     {
       section: "custom_engine", title: "识别判定", note: "改完立即生效",
@@ -1706,10 +1774,17 @@
   });
 
   // ---------------------------------------------------------------- 事件
-  document.addEventListener("click", (ev) => {
+  document.addEventListener("click", async (ev) => {
+    const go = ev.target.closest("[data-go]");
+    if (go) {
+      if (go.dataset.go === "habits" && $("#habits-umo")) $("#habits-umo").value = $("#ov-umo").value;
+      return document.querySelector('[data-tab="' + go.dataset.go + '"]')?.click();
+    }
     const tab = ev.target.closest("[data-tab]");
     if (tab) {
       state.tab = tab.dataset.tab;
+      $(".main").scrollTop = 0;
+      $$(".tab").forEach(t => t.setAttribute("aria-current",t === tab ? "page" : "false"));
       $$(".tab").forEach((t) => t.classList.toggle("active", t === tab));
       $$(".view").forEach((v) => v.classList.toggle("hidden", v.dataset.view !== state.tab));
       const fab = $("#prob-fab");
@@ -1725,6 +1800,26 @@
     if (!el) return;
     const act = el.dataset.act;
 
+    if (act === "larger") {
+      const on = document.documentElement.classList.toggle("large");
+      el.setAttribute("aria-pressed",String(on));
+      el.textContent = on ? "标准字" : "大字";
+      try { localStorage.setItem("miniLarge",on ? "1" : "0"); } catch {}
+      return;
+    }
+    if (act === "due-only" || act === "rhythm-toggle") {
+      const patch = act === "due-only"
+        ? {appointment_lead_enabled:false, appointment_followup_enabled:false}
+        : {learn_rhythm:state.config?.custom_engine?.learn_rhythm===false};
+      if (!confirm("此设置会影响所有聊天对象，确认保存吗？")) return;
+      el.disabled = true;
+      try {
+        await api("POST","config/save",{patch:{custom_engine:patch}});
+        await refreshAll();
+        toast("已保存","ok");
+      } catch(e) { showErr(e); } finally { el.disabled = false; }
+      return;
+    }
     if (act === "refresh") return refreshAll().catch(showErr);
     if (act === "review-open") return $('[data-tab="review"]').click();
     if (act === "review-refresh") return withBusy(el, loadReview).catch(showErr);
@@ -1781,6 +1876,7 @@
   });
 
   $("#prob-umo").addEventListener("change", () => loadProbability().catch(showErr));
+  try { if (localStorage.getItem("miniLarge") === "1") $('[data-act="larger"]').click(); } catch {}
   $("#ov-umo").addEventListener("change", () => renderOverview());
 
   document.addEventListener("visibilitychange", () => {
@@ -1792,6 +1888,15 @@
   setInterval(async () => {
     if (document.hidden || state.busy.size) return;
     if (state.tab === "review") return loadReview().catch(() => {});
+    if (state.tab === "overview" && !$("#today").contains(document.activeElement)) {
+      try {
+        const [status,tasks] = await Promise.all([api("GET","status"),api("GET","tasks")]);
+        if (!state.busy.size && state.tab === "overview" && !$("#today").contains(document.activeElement)) {
+          state.status = status; state.tasks = tasks; renderHeader(); renderOverview();
+        }
+      } catch (_) {}
+      return;
+    }
     if (state.tab !== "tasks") return;
     // 焦点在任务列表里（正在看判定、点按钮）时跳过这一轮，别把折叠区合上
     const list = $("#task-list");

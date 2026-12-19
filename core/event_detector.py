@@ -414,6 +414,26 @@ class EventRuleStore:
         前置过滤保持各链路原有口径：在场状态用「明确过去」（刚才出门了人还在外面），
         事件用「刚才也算过去」，在场状态也不过滤第三人称。
         """
+        if kind in ("away", "solo", "event"):
+            left = text[max(0, idx - 32):idx]
+            right = text[idx+len(kw):rules.clause_end(text,idx+len(kw))]
+            # A doorway is not evidence of leaving home. Preserve independent
+            # destinations and other clauses in the same message.
+            if kw == "出去" and not re.match(
+                r"(?:了|去|先)?(?:上班|上学|上课|买|跑|逛|吃|取|办|见|玩|散步|接|遛|到|去|一趟|一会|打车|赶|找朋友|走走|锻炼)",right
+            ) and (re.search(r"(?:浴室|厕所|洗手间|房间|卧室|厨房|卫生间|客厅|浴缸|擦干|擦好|擦完|穿好|洗好|洗完|吹干|吹完|冲完|毛巾)[^。！？!?]{0,14}$",left)
+                   or re.match(r"(?:到|去)?(?:客厅|房间|卧室|厨房|拿毛巾|拿衣服|擦头发)",right)
+                   or re.search(r"(?:发|寄|传|拔|扔|卖|送|说|丢|放|递|扔了|借|拉|推|发不|没发|传不|卖不)$",left)):
+                return {"ok": False, "verdict":"reject", "rule":"LOCAL_EXIT",
+                        "reason":"局部移动或物品动作，未确认本人外出"}
+            if kind in ("away","solo") and kw in ("出去","出门","走了","我走","先走了"):
+                if (re.match(r"^(?:吧|好吗|怎么样|不|吗|嘛|再说|之前|以后|的话|的时候)",right)
+                        and not re.search(r"我(?:得|要|先|该|这就|现在就)$",left)
+                        and not re.search(r"一起|一块|咱俩|我们",left)):
+                    return {"ok": False,"verdict":"reject","rule":"SUGGESTION","reason":"提议或询问，尚未确认外出"}
+            if kw in ("上课","去上课","上班","去上班","上学","开会","出门","出去"):
+                if re.search(r"(?:讨厌|喜欢|想念|不想|不爱|谁说.{0,5}|害怕|明早.{0,6}|明晚.{0,6})$",left):
+                    return {"ok":False,"verdict":"reject","rule":"NOT_CURRENT","reason":"感受或未来安排，不能确认当前活动"}
         if self._is_reported(text, idx):
             return self._filtered()
         if self._is_negated(text, idx):
@@ -545,6 +565,12 @@ class EventRuleStore:
         """判断这句话是否表示“我要离开，不在你身边了”。"""
         self.reload_if_changed()
         hit, dropped = self._scan_list(text, self._away_keywords, "away")
+        if not hit and text and "出门" in self._away_keywords:
+            current = re.match(r"^我(?:现在|这会儿|已经|还)?在外(?:面|头|边)(?:了|呢|呀|喵)*[，,。 ]*我(?:刚刚?|才)出门[了啦咯喵哦。！!~～]*$", text.strip())
+            if current:
+                hit = {"kw":"出门", "idx":text.rfind("出门"), "verdict":"accept",
+                       "gate_rule":"CURRENT_LOCATION","reason":"本人明确确认目前在外"}
+                dropped = [v for v in dropped if v.get("idx") != hit["idx"]]
         return {"hit": hit, "dropped": dropped}
 
     def match_words_ex(self, text: str, keywords, kind: str = "away") -> dict:

@@ -506,6 +506,12 @@
                     "step": 0.05
                 }
             },
+            "learn_rhythm": {
+                "description": "学习日常习惯",
+                "type": "bool",
+                "default": true,
+                "hint": "根据本会话中明确的开始和结束估计活动时长，参考常用开头与偏好。关闭后停止学习和使用这些偏好。"
+            },
             "enable_event": {
                 "description": "事件感知",
                 "type": "bool",

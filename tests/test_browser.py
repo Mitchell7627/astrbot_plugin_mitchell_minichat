@@ -50,6 +50,17 @@ async def test_task_page_diagnostics_and_delivery_states(plugin, umo, monkeypatc
 
                 await page.route("**/*", local_only)
                 await page.goto(f"http://127.0.0.1:{port}/")
+                await expect(page.locator("#today")).to_contain_text("她记住的习惯")
+                await page.set_viewport_size({"width":375,"height":812})
+                await page.locator('[data-act="larger"]').click()
+                await expect(page.locator("html")).to_have_class("large")
+                assert await page.evaluate("document.querySelector('.main').scrollWidth <= innerWidth+1")
+                if os.environ.get("MINI_SHOTS"):
+                    await page.screenshot(path=os.environ["MINI_SHOTS"]+"/phone.png")
+                await page.locator('[data-act="larger"]').click()
+                await page.set_viewport_size({"width":1220,"height":870})
+                if os.environ.get("MINI_SHOTS"):
+                    await page.screenshot(path=os.environ["MINI_SHOTS"]+"/home.png")
                 await page.locator('[data-tab="tasks"]').click()
                 await page.locator('#task-list details').filter(
                     has=page.locator("summary", has_text="最近判定")
@@ -108,7 +119,7 @@ async def test_task_page_diagnostics_and_delivery_states(plugin, umo, monkeypatc
                 await expect(
                     page.locator(".toast").filter(has_text="已发送，未回复计数")
                 ).to_be_visible()
-                r.proactive_review.add({"at": clock.now, "umo": umo, "route": "topic", "model": "model_follow_up",
+                r.proactive_review.add({"evidence":{"presence":"unknown","activity":"eating","elapsed":9,"remaining":21,"preference":"kiss","preference_days":6,"persona_loaded":True}, "at": clock.now, "umo": umo, "route": "topic", "model": "model_follow_up",
                                          "summary": "想接刚才的话题，问一个新问题。",
                                          "outline": "RECENT/QUESTION",
                                          "reason": "proactive_filtered", "checks": ["reply_received"],
@@ -116,6 +127,10 @@ async def test_task_page_diagnostics_and_delivery_states(plugin, umo, monkeypatc
                                          "planned_segments": 0, "delivered_segments": 0})
                 await page.locator('[data-act="review-open"]').click()
                 row = page.locator("#review-list .review-row").first
+                await expect(row).to_contain_text("已提供角色提示词")
+                await expect(row).to_contain_text("亲亲")
+                if os.environ.get("MINI_SHOTS"):
+                    await page.screenshot(path=os.environ["MINI_SHOTS"]+"/review.png")
                 await expect(row).to_contain_text("未发送")
                 await expect(row).to_contain_text("有自然的新话可接")
                 await expect(row.locator(".review-summary")).to_contain_text("最近的对话可以接着聊，想问一句新的。")

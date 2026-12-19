@@ -98,7 +98,7 @@ _HOT_PATHS = tuple("custom_engine." + k for k in (
     "night_weight_early", "night_weight_mid", "night_weight_tail",
     "nap_weight_early", "nap_weight_mid", "nap_weight_tail",
     # 谓语闸门：都在 runner 里每次现读，改完立即生效
-    "enable_utterance_judge", "judge_strict", "enable_gray_review",
+    "learn_rhythm", "enable_utterance_judge", "judge_strict", "enable_gray_review",
     "gray_review_per_hour", "gray_review_per_day", "decision_log_size",
     # 阶段结束词：每次判定现读，改完立即生效
     "period_end_keywords",
@@ -390,6 +390,9 @@ class PanelService:
             "event": None if not isinstance(event, dict) else {
                 "name": event.get("name"),
                 "label": event.get("label"),
+                "subject": event.get("subject"),
+                "confirmed": event.get("confirmed",True) and not event.get("unconfirmed_source"),
+                "learned_days": event.get("learned_days",0),
                 "expires_at": event.get("expires_at"),
                 "boost": event.get("boost"),
                 "boost_used": _as_int(event.get("boost_used"), 0),
@@ -401,7 +404,8 @@ class PanelService:
                 "expires_at": away.get("expires_at"),
             },
             "together": None if not isinstance(state.get("together"), dict) else {
-                "active": bool(state["together"].get("active")),
+                "active": bool(state["together"].get("active") and
+                               _as_float(state["together"].get("until"), 0.0) > now and not away_active),
                 "since": state["together"].get("since"),
                 "until": state["together"].get("until"),
             },
@@ -410,6 +414,7 @@ class PanelService:
         }
 
     def status(self) -> dict:
+        from . import rhythm
         now = time.time()
         runner = self.runner
         tasks = [self._task_item(umo) for umo in self.sessions()]
@@ -447,6 +452,8 @@ class PanelService:
                 "appointments": sum(1 for t in tasks if t.get("appointment")),
             },
             "schedule_diagnostics": {umo: runner.schedule_diagnostics(umo) if runner else [] for umo in self.sessions()},
+            "rhythm": {umo: rhythm.report(runner.store.get(umo, "rhythm") or {}, now)
+                       for umo in self.sessions() if runner and hasattr(runner, "store")},
             "inflight": sorted(self._inflight.keys()),
             "last_reload": dict(self._last_reload),
         }
