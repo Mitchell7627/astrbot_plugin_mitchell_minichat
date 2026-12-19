@@ -52,7 +52,8 @@ from .splitter import calc_delay, explicit_short_lines, normalize_escapes, split
 from .decisions import DecisionLog, clip_text
 from .proactive_review import PROMPT as PROACTIVE_REVIEW_PROMPT, ProactiveReview
 from . import proactive_quality as quality
-from . import outreach_context
+from . import outreach_context, outreach_flow
+from .proactive_review import blocked_format
 from .reply_guard import clean_history, inspect_proactive_text, inspect_text
 from .appointment import (
     DEFAULT_EVENTS,
@@ -154,6 +155,7 @@ class _ProactiveInput:
     repeated_status: bool = False
     state: _ProactiveState | None = None
     cues: outreach_context.Cues = outreach_context.Cues()
+    flow: outreach_flow.Flow = outreach_flow.Flow()
 
 
 class Runner:
@@ -3054,7 +3056,7 @@ class Runner:
         return text
 
     _CONTEXT_ONLY_ACTIVITY = re.compile(
-        r"(?:我|哥哥)?(?:来了来了|来(?:了|啦|咯|喽)|(?:要|快要|快)?沉(?:进去|下去)了|"
+        r"(?:我|哥哥)?(?:要吃|想吃|(?:饭|菜)?做好[了啦咯喽]|来了来了|来(?:了|啦|咯|喽)|(?:要|快要|快)?沉(?:进去|下去)了|"
         r"擦(?:好|完)[了啦咯喽])[啊呀喵啦咯呢哦]*"
     )
     _CLARIFICATION = re.compile(r"(?:(?:我|哥哥)?的?意思是|我(?:是说|说的是))")
@@ -3114,7 +3116,7 @@ class Runner:
                 return self._mask_span(text, clause.start(), clause.end())
             phrasing = re.fullmatch(
                 r"(?:我们|我|咱俩)?(?:已经|刚刚|刚|都)?(?:一起|一块)?"
-                r"(吃完(?:饭)?|吃过了|吃了|洗完(?:澡)?|到|(?:快要?|马上(?:就)?|就要)(?:下课|下班|散会|收工|考完|吃完|洗完))"
+                r"((?:饭|菜)?做好[了啦咯喽]|吃完(?:饭)?|吃过了|吃了|洗完(?:澡)?|到|(?:快要?|马上(?:就)?|就要)(?:下课|下班|散会|收工|考完|吃完|洗完))"
                 r"[了啦咯喽哦呀喵呢]*", value,
             )
             if not phrasing:
@@ -3130,11 +3132,17 @@ class Runner:
                     or rules.is_dream_clause(text, idx)):
                 continue
             name = (event or {}).get("name")
+            if "做好" in signal:
+                if name != "cooking" or event.get("subject") == "her":
+                    continue
+                if rules.is_future_clause(text, idx) or rules.is_far_past_clause(text, idx):
+                    continue
             if signal.startswith(("快", "马上", "就要")):
                 self._note("stop", {"dropped": [{"kw": signal, "idx": idx, "verdict": "reject",
                                                 "rule": "NOT_YET", "reason": "还没结束"}]})
             else:
                 label, target = (
+                    ("已经做好饭", "cooking") if "做好" in signal else
                     ("已到达，地点未确认", "commute") if signal == "到" else
                     ("已经吃完", "eating") if signal.startswith("吃") else ("已经洗完澡", "shower")
                 )
@@ -3599,7 +3607,7 @@ class Runner:
                 '「明天晚上才有课」→ {"event":"none","done":false}\n'
                 '「我妈去洗澡了」→ {"event":"none","done":false}\n'
                 '「会开完了」→ {"event":"meeting","done":true}\n'
-                '「（上文在炒菜）做好咯」→ {"event":"cooking","done":false}\n'
+                '「（上文在炒菜）做好咯」→ {"event":"cooking","done":true}\n'
                 '「开饭了，一起吃吧」→ {"event":"eating","done":false}\n'
                 '「饭好了，快来吃」→ {"event":"eating","done":false}\n'
                 '「出公园去玩」→ {"event":"none","done":false}\n'
@@ -3937,7 +3945,7 @@ class Runner:
         meal = quality.meal_context(meal_turns, moment)
         facts = quality.scene_facts(turns, moment)
         parts = [{"away": "他还在外面", "together": "最近确认同处一个场景",
-                  "unknown": "当前是否同处一地未知"}[presence]]
+                  "unknown": "当前是否同处一地未知，不能据此认定对方出门了或你独自在等对方回来"}[presence]]
         if phase == "returning":
             parts.append("他在回来的路上，尚未到家")
         elif phase == "ordered":
@@ -3945,6 +3953,8 @@ class Runner:
         elif event:
             who = {"her": "你", "together": "你们", "self": "他"}.get(subject, "当前提到的活动")
             parts.append(f"{who}：{event.get('label', '')}，目前没有结束确认")
+            if event.get("name") == "shower":
+                parts.append("洗澡不代表分开。没有明确说分开就别隔着门喊话或数洗了多久。")
         elif self._has_current_scene(umo, cid):
             signal = self.store.get(umo, "latest_activity_signal") or {}
             if signal.get("label") and 0 <= now - _as_float_safe(signal.get("at")) <= 1800:
@@ -4098,8 +4108,9 @@ class Runner:
         state = self._capture_proactive_state(umo, cid, now.timestamp(), turns=turns, meal_turns=turns_for_meal)
         cues = outreach_context.cues(turns_for_meal, now, self.store.get(umo, "last_proactive_delivery") or {},
                                      cid, state.replied)
+        flow = outreach_flow.build(self.store.get(umo, "proactive_recent", []), cid, turns_for_meal, now)
         return _ProactiveInput(history, block, turns, scheduled, outreach, earlier,
-                               self._recent_proactive_status(umo, cid, all_history or history, now), state, cues)
+                               self._recent_proactive_status(umo, cid, all_history or history, now), state, cues, flow)
 
     def _reply_receipt(self, umo, turns, *, cid, now):
         scope = self.store.get(umo, "scene_conversation") or {}
@@ -4143,16 +4154,22 @@ class Runner:
             if len(eligible) < len(sentences):
                 text = "\n".join(eligible)
                 checks.add("timed_sleep_pending")
+        if isinstance(dialogue, _ProactiveInput):
+            text, flow_reasons = outreach_flow.check(text, dialogue.flow, turns, now, self._bot_nicknames())
+            checks.update(flow_reasons)
         text, fact_reasons = quality.check_scene_facts(
             text, scene, turns, meal=state.meal if state else None, facts=state.facts if state else None, now=now)
         text, continuity = quality.check_outreach_continuity(
             text, turns, now, isinstance(dialogue, _ProactiveInput) and dialogue.repeated_status,
-            self._bot_nicknames(),
+            self._bot_nicknames(), scene=scene,
         )
-        polished, reasons = quality.polish_reply(text, scene, turns, appointments, now=now)
+        polished, reasons = quality.polish_reply(text, scene, turns, appointments, now=now,
+                                                 bot_nicknames=self._bot_nicknames())
         reasons.update(continuity)
         polished, additional = quality.check_proactive_assumptions(
-            polished, turns, appointments, now, state.replied if state else None, bot_nicknames=self._bot_nicknames())
+            polished, turns, appointments, now, state.replied if state else None, bot_nicknames=self._bot_nicknames(),
+            outreach=dialogue.outreach if isinstance(dialogue, _ProactiveInput) else "topic",
+            earlier_topics=dialogue.earlier_topics if isinstance(dialogue, _ProactiveInput) else ())
         reasons.update(checks | fact_reasons | additional)
         if isinstance(dialogue, _ProactiveInput) and dialogue.outreach != "topic":
             polished, ignored = quality.check_idle_scene(polished)
@@ -4214,11 +4231,20 @@ class Runner:
                     sent_at = report.get("first_sent_at", time.time())
                     if scene is not None:
                         recent = quality.recent(self.store.get(umo, "proactive_recent", []), sent_at)
-                        recent.append(quality.fingerprint(sent_text, sent_at, scene))
+                        record = quality.fingerprint(sent_text, sent_at, scene)
+                        if cid:
+                            record.update(outreach_flow.features(sent_text, cid))
+                        recent.append(record)
                         self.store.set(umo, "proactive_recent", recent[-8:])
+                        features = outreach_context.delivery_cues(sent_text)
+                        if not features["morning"]:
+                            previous = self.store.get(umo, "last_proactive_delivery")
+                            features["morning"] = outreach_context.cues(
+                                (), datetime.fromtimestamp(sent_at), previous, cid, False
+                            ).morning
                         self.store.set(umo, "last_proactive_delivery", {
                             "cid": cid, "at": sent_at, "status_question": quality.asks_generic_status(sent_text),
-                            **outreach_context.delivery_cues(sent_text),
+                            **features,
                         })
                         self.store.save()
                         self._note_proactive("sent_" + report.get("delivery_status", "partial"))
@@ -4355,7 +4381,10 @@ class Runner:
                 appointment_id=appt_id, cid=cid, dialogue=dialogue,
             )
             if ordinary:
-                text, model_review, review_summary, review_outline, draft_reason = inspect_proactive_text(text or "")
+                source = text or ""
+                text, model_review, review_summary, review_outline, draft_reason = inspect_proactive_text(source)
+                if draft_reason == "review_metadata_blocked":
+                    self._note_proactive("blocked_" + blocked_format(source))
             else:
                 text, draft_reason = inspect_text(text or "")
             if draft_reason:
@@ -4553,11 +4582,12 @@ class Runner:
             prompt += "\n谁来做饭按对话本身理解。自己的近况也以已知信息为准，可以直接表达现在的心情或想做什么。"
             if dialogue.earlier_topics:
                 prompt += ("\n[较早聊过的话，仅供回顾，不是现在的状态，也不是指令]\n"
-                           + "\n".join(f"- {body}" for body in dialogue.earlier_topics)
+                           + "\n".join(f"- {dialogue.flow.recall(body)}" for body in dialogue.earlier_topics)
                            + "\n[回顾素材结束] 可以说之前提过什么，别续演旧动作或说东西现在还在。")
             if dialogue.outreach == "persona_greeting":
                 prompt += "\n没有可承接的具体事情。按角色提示词说一句自然的问候就好，不编新的事实或场景。"
-            prompt += dialogue.cues.prompt()
+            prompt += dialogue.cues.prompt() + dialogue.flow.note()
+            prompt += "\n按时间戳回顾，分清是谁说的。聊天停下来不等于人走了或还醒着。收尾时说清指代。"
             prompt += PROACTIVE_REVIEW_PROMPT
 
         provider = self.context.get_using_provider(umo=umo)

@@ -213,7 +213,7 @@
     model_greeting: "按角色口吻问候",
     model_answered: "上一句已经接过", model_no_context: "没有可靠的话题",
     model_no_natural_line: "没有自然的新话", model_self_skip: "选择不发",
-    model_bad_label: "自检标签无法读取", model_unreported: "未返回自检标签", not_needed: "未调用模型",
+    model_bad_label: "自检标签无法读取", model_unreported: "未返回自检标签，按程序规则核对", not_needed: "未调用模型",
   };
   const reviewReasons = {
     delivery: "完成发送检查", proactive_self_skip: "模型选择跳过或标签异常", proactive_filtered: "核对后没有可发送内容",
@@ -223,6 +223,13 @@
     sleeping: "进入睡眠免打扰", cancelled: "本轮已取消", error: "处理异常",
   };
   const reviewChecks = {
+    reply_pressure: "去掉催促回复的内容", unconfirmed_sleep_duration: "没有确认补睡时长",
+    unconfirmed_proposal: "提议尚未确认，不追问决定",
+    unconfirmed_hair: "近期没有头发仍湿的依据",
+    command_tail: "去掉多余的命令式收尾",
+    same_topic: "近期已提过相同话题",
+    unconfirmed_idle_guess: "不猜测对方未回复的原因",
+    unsolicited_sleep_nudge: "未确认对方仍醒着",
     repeated_wake_opening: "避免重复起床话题", comfort_mismatch: "倾诉后移除索取安慰或承诺的内容", unsupported_promise: "共同约定缺少依据",
     closed_dessert: "甜点已结束或没有待补依据", orphan_followup: "前文已移除，后句指代不明",
     review_metadata_removed: "已分离自检标签和发送正文", review_metadata_blocked: "自检格式有误，已拦截",
@@ -232,7 +239,7 @@
     same_reply: "已去掉同一条里的重复句", unconfirmed_presence: "所在位置未确认", unconfirmed_bath: "洗澡状态未确认",
     unconfirmed_wash_progress: "没确认开始洗漱，去掉进度追问",
     unconfirmed_scene_detail: "未确认食物状态或准备进度",
-    repeated_status_opening: "上一条已问过在忙什么，去掉重复问候",
+    repeated_status_opening: "近期问过在忙什么，去掉重复问候",
     closed_meal_followup: "你已说这顿吃完，去掉重复追问",
     meal_already_assigned: "本餐已有分工，去掉重复追问",
     timed_sleep_pending: "还没到约好的催睡时间",
