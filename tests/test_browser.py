@@ -3,7 +3,7 @@
 import os
 import shutil
 import socket
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
 from urllib.parse import urlparse
@@ -61,6 +61,55 @@ async def test_task_page_diagnostics_and_delivery_states(plugin, umo, monkeypatc
                 await page.set_viewport_size({"width":1220,"height":870})
                 if os.environ.get("MINI_SHOTS"):
                     await page.screenshot(path=os.environ["MINI_SHOTS"]+"/home.png")
+                theme = page.locator("#theme")
+                await expect(page.locator("#today .positions, #today [data-op=away], [data-act=due-only]")).to_have_count(0)
+                await page.emulate_media(color_scheme="light", reduced_motion="no-preference")
+                await theme.click()
+                await page.wait_for_function("document.documentElement.dataset.theme === 'dark'")
+                if await page.evaluate("!!document.startViewTransition"):
+                    await page.wait_for_function("document.documentElement.style.getPropertyValue('--pour').startsWith('path')")
+                    if os.environ.get("MINI_SHOTS"):
+                        await page.wait_for_timeout(670)
+                        await page.screenshot(path=os.environ["MINI_SHOTS"]+"/pour.png")
+                await page.wait_for_function("!document.documentElement.dataset.pouring")
+                if os.environ.get("MINI_SHOTS"):
+                    await page.screenshot(path=os.environ["MINI_SHOTS"]+"/night.png")
+                await page.reload()
+                await expect(theme).to_have_attribute("aria-pressed", "true")
+                await page.locator('[data-focus="appointments"]').click()
+                await expect(page.locator("#appointments")).to_be_in_viewport()
+                for name, value in [("enable_appointment", True), ("appointment_lead_enabled", False),
+                                    ("appointment_followup_enabled", False)]:
+                    await page.locator('#appointments [data-path="'+name+'"]').set_checked(value)
+                await expect(page.locator("#reminder-example")).to_contain_text("只在 12:00 提醒一次")
+                scroll = await page.locator(".main").evaluate("e=>e.scrollTop")
+                if os.environ.get("MINI_SHOTS"):
+                    await page.wait_for_timeout(250)
+                    await page.screenshot(path=os.environ["MINI_SHOTS"]+"/reminders.png")
+                await theme.click()
+                await page.wait_for_function("document.documentElement.dataset.theme === 'light' && !document.documentElement.dataset.pouring")
+                assert abs(await page.locator(".main").evaluate("e=>e.scrollTop") - scroll) <= 1
+                await expect(page.locator("#appointments [data-path=appointment_lead_enabled]")).not_to_be_checked()
+                await page.emulate_media(reduced_motion="reduce")
+                await theme.click()
+                await expect(theme).to_have_attribute("aria-pressed", "true")
+                assert not await page.evaluate("document.documentElement.hasAttribute('data-pouring')")
+                await theme.click()
+                await page.locator('[data-tab="tasks"]').click()
+                await expect(page.locator(".positions button")).to_have_count(3)
+                for width in (320, 375, 768):
+                    await page.set_viewport_size({"width":width,"height":844})
+                    assert await page.evaluate("document.querySelector('.main').scrollWidth <= innerWidth+1")
+                await page.set_viewport_size({"width":1220,"height":870})
+                for op in ("together", "away", "clear-away"):
+                    await page.locator('.positions [data-op="'+op+'"]').click()
+                    selected = op if op != "clear-away" else "clear-together"
+                    await expect(page.locator('.positions [data-op="'+selected+'"]')).to_have_attribute("aria-pressed","true")
+                if os.environ.get("MINI_SHOTS"):
+                    await expect(page.locator("#toasts .toast")).to_have_count(0, timeout=12000)
+                    await page.screenshot(path=os.environ["MINI_SHOTS"]+"/tasks.png")
+                await page.reload()
+                await expect(page.locator("#today")).to_contain_text("她记住的习惯")
                 await page.locator('[data-tab="tasks"]').click()
                 await page.locator('#task-list details').filter(
                     has=page.locator("summary", has_text="最近判定")
@@ -90,7 +139,10 @@ async def test_task_page_diagnostics_and_delivery_states(plugin, umo, monkeypatc
                 r.update_from_message(umo, "我明天下午四点下课")
                 await page.reload()
                 await page.locator('[data-tab="tasks"]').click()
-                await expect(page.locator("#task-list")).to_contain_text("2026-11-03", timeout=15000)
+                expected = datetime.fromtimestamp(r._appointments(umo)[0]["at"], timezone(timedelta(hours=8)))
+                await expect(page.locator("#task-list")).to_contain_text(
+                    expected.strftime("%Y-%m-%d %H:%M"), timeout=15000
+                )
                 await expect(page.locator("#task-list")).to_contain_text("排程原因")
                 await (
                     page.locator("#task-list details")

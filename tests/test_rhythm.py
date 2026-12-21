@@ -243,3 +243,38 @@ def test_history_can_arrive_after_live_messages(plugin, umo, clock):
     assert sum(row["signals"]["kiss"].values()) == 3
     assert row["through"] == now
     assert not rhythm.recurring(row, now)
+
+
+@pytest.mark.parametrize("text", ["那就出去吧", "出门吧", "出去好吗"])
+def test_proposal_does_not_start_commute(plugin, umo, clock, text):
+    r = plugin.runner
+    r.update_from_message(umo, text)
+    assert not plugin.store.get(umo, "active_event")
+    assert not r._gray_candidate
+    assert not r.take_llm_candidate(umo)
+    clock.now += 17 * 60
+    r.update_from_message(umo, "出门咯")
+    assert plugin.store.get(umo, "active_event")["started_at"] == clock.now
+
+
+def test_manual_position_uses_away_ttl(plugin, umo, clock):
+    plugin.engine_cfg["away_ttl_hours"] = 2
+    panel = plugin.panel_service
+    panel.task_action({"action": "mark_away", "umo": umo})
+    assert plugin.store.get(umo, "away")["expires_at"] == clock.now + 7200
+    panel.task_action({"action": "clear_away", "umo": umo})
+    assert not plugin.store.get(umo, "away")
+    assert not plugin.store.get(umo, "together")
+
+
+def test_disabling_followup_after_delivery(plugin, umo, clock):
+    from astrbot_plugin_mitchell_minichat.core.appointment import stage_of
+
+    r = plugin.runner
+    plugin.engine_cfg.update(appointment_followup_enabled=False, appointment_lead_enabled=False)
+    done = dict(stage="due", at=clock.now - 420, due_sent_at=clock.now - 420, follow_up_at=clock.now)
+    upcoming = dict(stage="pending", at=clock.now + 1800)
+    plugin.store.set(umo, "appointments", [done, upcoming])
+    assert stage_of(done, clock.now, r._appointment_cfg()) is None
+    view = plugin.panel_service._appointment_view(r, umo)
+    assert view["at"] == upcoming["at"] and view["pending"] == 1 and view["lead_at"] is None

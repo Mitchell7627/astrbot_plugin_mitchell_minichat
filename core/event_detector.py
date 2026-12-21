@@ -426,7 +426,7 @@ class EventRuleStore:
                    or re.search(r"(?:发|寄|传|拔|扔|卖|送|说|丢|放|递|扔了|借|拉|推|发不|没发|传不|卖不)$",left)):
                 return {"ok": False, "verdict":"reject", "rule":"LOCAL_EXIT",
                         "reason":"局部移动或物品动作，未确认本人外出"}
-            if kind in ("away","solo") and kw in ("出去","出门","走了","我走","先走了"):
+            if kw in ("出去", "出门", "走了", "我走", "先走了"):
                 if (re.match(r"^(?:吧|好吗|怎么样|不|吗|嘛|再说|之前|以后|的话|的时候)",right)
                         and not re.search(r"我(?:得|要|先|该|这就|现在就)$",left)
                         and not re.search(r"一起|一块|咱俩|我们",left)):

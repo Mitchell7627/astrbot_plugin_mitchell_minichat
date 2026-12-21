@@ -997,6 +997,8 @@ class Runner:
         """这条约定还在有效期内、没被放弃。"""
         if str(item.get("stage") or "") == "done":
             return False
+        if item.get("due_sent_at") and not cfg.get("followup_enabled", True):
+            return False
         at = _as_float_safe(item.get("at"))
         if at <= 0 or now > at + APPOINTMENT_GRACE_MINUTES * 60:
             return False
@@ -3369,12 +3371,14 @@ class Runner:
                 return rest, True
 
         away_ex = self.engine.match_away_ex(text)
-        self._note("away", {"hit": away_ex["hit"], "dropped": away_ex["dropped"]})
+        departure = dict(away_ex["hit"]) if away_ex["hit"] else None
         away_kw = away_ex["hit"]["kw"] if away_ex["hit"] else None
         away_idx = int(away_ex["hit"].get("idx") or 0) if away_ex["hit"] else 0
         if away_kw and self._is_request_to_someone(text, away_kw):
             # 「帮我拿快递」「给你取外卖」是支使别人去做，不是用户自己要出门
             away_kw = None
+            departure.update(applied=False, reason="请对方办事，未改变位置")
+        away_result = {"hit": departure, "dropped": away_ex["dropped"]}
         if away_kw:
             # 刚说好「一起」时，接下来省略主语的「出门吧 / 走吧 / 出门了」算一起出门，
             # 不切成"他一个人走了"。带「我」的才算他自己走（「我先出门了」）。
@@ -3394,6 +3398,7 @@ class Runner:
                 # 不写 cleared_at，这样 event_hint 会落到「在一起」，而不是「刚回来」。
                 store.pop(umo, "away")
                 self._touch_together(umo, now, away_kw)
+                departure.update(gate_rule="TOGETHER", reason="沿用同行状态，未标记为独自外出" if carried else "一起出门，仍在一起")
                 if carried:
                     logger.info(f"{TAG} 刚才说好一起，这句「{away_kw}」按一起出门算，不标记离开")
                 else:
@@ -3459,6 +3464,7 @@ class Runner:
             self._touch_together(umo, now, together_hit[0])
 
         # 结束词（带闸门：「吃完了的时候」这种名词化不算结束）
+        self._note("away", away_result)
         stop = self.engine.stop_detail(event, text) if isinstance(event, dict) else {"stopped": False, "dropped": []}
         # 命中不等于已执行：加速或做饭交接分支可能保留/替换当前事件。
         self._note("stop", {"hit": None, "dropped": stop.get("dropped") or []})
@@ -4448,7 +4454,9 @@ class Runner:
                 source = text or ""
                 text, model_review, review_summary, review_outline, draft_reason = inspect_proactive_text(source)
                 if draft_reason == "review_metadata_blocked":
-                    self._note_proactive("blocked_" + blocked_format(source))
+                    issue = "blocked_" + blocked_format(source)
+                    self._note_proactive(issue)
+                    review_checks.add(issue)
             else:
                 text, draft_reason = inspect_text(text or "")
             if draft_reason:
@@ -4467,6 +4475,9 @@ class Runner:
                         self._note_proactive("appointment_corrected")
                         text = checked
             if not text:
+                if ordinary and draft_reason == "review_metadata_blocked":
+                    result["reason"] = draft_reason
+                    return result
                 if ordinary and model_review.startswith(("model_no_", "model_answered", "model_self_skip", "model_bad_label")):
                     result["reason"] = "proactive_self_skip"
                     self._note_proactive("proactive_self_skip")

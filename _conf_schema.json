@@ -620,7 +620,7 @@
             },
             "appointment_lead_enabled": {
                 "description": "提前一句",
-                "hint": "到点前先轻轻提一句「快到点了」。关掉就只在到点那一刻开口。",
+                "hint": "到点前先轻轻提一句「快到点了」。关闭后仍会到点提醒，未回复时是否跟进由下方开关决定。",
                 "type": "bool",
                 "default": true,
                 "condition": {"enable_appointment": true}

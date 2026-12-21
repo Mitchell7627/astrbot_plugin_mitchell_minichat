@@ -306,7 +306,8 @@ class PanelService:
         if runner is None:
             return None
         try:
-            item = runner._next_appointment(umo, time.time())
+            observed_at = time.time()
+            item = runner._next_appointment(umo, observed_at)
             if not isinstance(item, dict) or not item.get("at"):
                 return None
             cfg = runner._appointment_cfg()
@@ -318,11 +319,14 @@ class PanelService:
                 "kind": item.get("kind"),
                 "stage": item.get("stage"),
                 "raw": item.get("raw"),
-                "lead_at": float(item["at"]) - cfg["lead_minutes"] * 60,
+                "observed_at": observed_at,
+                "lead_at": (float(item["at"]) - cfg["lead_minutes"] * 60
+                            if cfg["lead_enabled"] and item.get("kind") != "wake"
+                            and item.get("stage") == "pending" else None),
                 "follow_up_at": item.get("follow_up_at") or None,
                 "follow_ups": _as_int(item.get("follow_ups"), 0),
                 "source": item.get("source"),
-                "pending": len(runner._appointments(umo)),
+                "pending": sum(runner._appointment_alive(a, observed_at, cfg) for a in runner._appointments(umo)),
             }
         except Exception:
             return None
@@ -919,7 +923,7 @@ class PanelService:
                 "reason": str(payload.get("reason") or "面板手动"),
                 "keyword": "",
                 "started_at": now,
-                "expires_at": now + 8.0 * 3600,
+                "expires_at": now + _as_float((self.plugin.config.get("custom_engine") or {}).get("away_ttl_hours"), 8.0) * 3600,
                 "cleared_at": None,
             })
             self.store.save()

@@ -233,18 +233,60 @@
       <p>${muted ? "醒来后再看情况。" : !t.scheduled ? "查看聊天安排，了解暂停的原因。" : "她会先看当时的情况，再决定要不要来聊天。"}</p>
       <button class="btn" data-go="review">查看发前自检 <span aria-hidden="true">→</span></button></div>
       <svg viewBox="0 0 205 148" aria-hidden="true"><circle cx="101" cy="73" r="66" fill="#c1e9d9"/><g stroke="#21584d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"><path fill="#fff9ed" d="M52 53 L54 19 L84 38 Q103 32 123 38 L152 20 L153 57 Q179 107 137 119 Q103 131 64 116 Q27 100 52 53Z"/><path d="M72 72 q6 -9 13 0 M119 72 q6 -9 13 0 M91 84 q6 8 11 0 q6 8 11 0" fill="none"/><path d="M52 77 l-19 -4 m20 12 -20 4 M152 77 l18 -4 m-19 12 19 4" fill="none"/></g><g fill="#f28465"><ellipse cx="70" cy="83" rx="9" ry="5"/><ellipse cx="134" cy="83" rx="9" ry="5"/><path d="M162 21 C153 5 139 23 162 35 C186 18 170 6 162 21"/></g></svg>
-      </section><div class="home-pair"><section class="card"><h3>你们在哪儿</h3><p class="value">${presenceNames[here]}</p>
-      <p class="note">${here==="away" ? "依据 · "+esc(t.away.reason||"外出记录") : "如果不对，点一下就能改。"}</p>
-      <div class="row wrap gap8">${here==="together"?btn("clear-together","先不确定"):btn("together","在一起")}${here==="away"?btn("clear-away","已回来"):btn("away","在外面")}</div></section>
-      <section class="card"><h3>现在在做什么</h3><p class="value">${esc(activity)}</p><p class="note">${esc(about)}</p>
-      <div class="row wrap gap8">${ev?btn("clear-event","已经结束"):""}<button class="btn ghost" data-go="tasks">看聊天安排</button></div></section></div>
+      </section><div class="home-pair">
+      <section class="card"><h3>当前状态</h3><div class="location-line">${presenceNames[here]}</div><p class="value">${esc(activity)}</p><p class="note">${esc(about)}</p>
+      <div class="row wrap gap8">${ev?btn("clear-event","已经结束"):""}<button class="btn ghost" data-go="tasks">查看或纠正状态</button></div></section>
+      <section class="card"><h3>最近的约定</h3><p class="value">${esc(appointmentText(t, eng))}</p>
+      <p class="note">${eng.enable_appointment===false ? "可在更多设置中开启。" : t.appointment?.at ? "按约定时间提醒，和普通主动聊天分开安排。" : "在聊天中说出时间和事项，就可以记下来。"}</p>
+      <button class="btn ghost" data-go="config" data-focus="appointments">查看提醒设置</button></section></div>
       <section class="card"><h3>她记住的习惯</h3><p class="note">${eng.learn_rhythm===false ? "已停止学习，保留以前的统计。" : "只参考近 45 天。至少 3 天时长接近才会采用，猜不准就按设置来。"}</p>
       <ul class="learned">${prefs.join("")}${rhythmList.join("")}</ul>
       <p class="note">${p.other ? "另有 "+p.other+" 种常用开头或喜好，合适时才参考。" : !rhythmList.length && !prefs.length ? "还在了解你，正常聊天就好。" : ""}</p>
       <div class="row wrap gap8"><button class="btn ghost" data-act="rhythm-toggle">${eng.learn_rhythm===false?"继续学习":"暂停学习"}</button>
       ${$("#habits-form")?'<button class="btn ghost" data-go="habits">调整饭点</button>':""}</div></section>
-      <section class="card"><h3>约定提醒</h3><p class="note">${eng.enable_appointment===false?"约定提醒已关闭。":!eng.appointment_lead_enabled && !eng.appointment_followup_enabled ? "只在到点时提醒一次。":"可以关掉提前提醒和事后追问，保留到点提醒。"} 对所有会话生效。</p>
-      <div class="row wrap gap8"><button class="btn ghost" data-act="due-only">只在到点提醒</button><button class="btn ghost" data-go="config">更多设置</button></div></section>`;
+      `;
+  }
+
+  function hk(ts) {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone:"Asia/Hong_Kong", year:"numeric", month:"2-digit", day:"2-digit",
+      hour:"2-digit", minute:"2-digit", hourCycle:"h23"
+    }).formatToParts(ts*1000);
+    const p = Object.fromEntries(parts.map(part => [part.type,part.value]));
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+  }
+  function appointmentText(task, engine) {
+    if (engine.enable_appointment === false) return "约定提醒已关闭";
+    const a = task?.appointment;
+    if (!a?.at) return "暂时没有约定";
+    const extra = a.lead_at > (a.observed_at || Date.now()/1000) && a.lead_at < a.at ? " · " + hk(a.lead_at) + " 提前提醒" : "";
+    const more = extra + (a.pending > 1 ? " · 另有 " + (a.pending - 1) + " 条" : "");
+    const follow = a.stage === "due" && a.follow_up_at && engine.appointment_followup_enabled !== false;
+    return hk(follow ? a.follow_up_at : a.at) + " · " + (a.label || "约定") + (follow ? "（未回复时跟进）" : "") + more;
+  }
+
+  function describeReminders() {
+    const target = $("#reminder-example");
+    if (!target) return;
+    const field = name => $('#appointments [data-path="'+name+'"]');
+    const minutes = name => Math.max(0, Number(field(name)?.value) || 0);
+    const clock = n => String(Math.floor(n / 60) % 24).padStart(2,"0") + ":" + String(n % 60).padStart(2,"0");
+    const before = minutes("appointment_lead_minutes");
+    const after = minutes("appointment_followup_minutes");
+    const lead = field("appointment_lead_enabled")?.checked && before > 0;
+    const follow = field("appointment_followup_enabled")?.checked && minutes("appointment_max_followups") > 0;
+    const example = [lead && clock(2160-before)+" 提前提醒", "12:00 到点提醒", follow && clock(720+after)+" 未回复时首次跟进"].filter(Boolean);
+    target.textContent = !field("enable_appointment")?.checked ? "约定提醒已关闭。普通聊天和催睡仍按各自的设置运行。"
+      : "例如你说“中午 12 点提醒我吃饭”，" + (!lead && !follow ? "只在 12:00 提醒一次。" : "预计安排为 " + example.join(" → ") + "。");
+  }
+
+  function updateUpcoming() {
+    const target = $("#upcoming");
+    if (!target) return;
+    const lines = sessionList().filter(t=>t.appointment?.at).map(t =>
+      (sessionList().length > 1 ? t.umo+" · " : "") + appointmentText(t,state.config?.custom_engine || {}));
+    target.textContent = state.config?.custom_engine?.enable_appointment === false ? "当前已关闭约定提醒" :
+      lines.length ? lines.join("\n") : "目前没有待提醒的约定";
   }
 
   function renderOverview() {
@@ -278,6 +320,7 @@
     model_bad_label: "自检标签无法读取", model_unreported: "未返回自检标签，按程序规则核对", not_needed: "未调用模型",
   };
   const reviewReasons = {
+    review_metadata_blocked:"自检格式异常，已拦截",
     event_followup_wait: "本次活动已跟进，等待新的进展",
     delivery: "完成发送检查", proactive_self_skip: "模型选择跳过或标签异常", proactive_filtered: "核对后没有可发送内容",
     clock_conflict: "与当前时间不符", same_text: "与近期消息重复", similar_text: "与近期消息相似", same_topic: "重复近期话题",
@@ -286,6 +329,10 @@
     sleeping: "进入睡眠免打扰", cancelled: "本轮已取消", error: "处理异常",
   };
   const reviewChecks = {
+    blocked_unknown_label:"模型使用了不认识的发送标签",
+    blocked_body_boundary:"无法安全分开自检说明和聊天正文",
+    blocked_joined_header:"发送标签和正文写在了同一行",
+    blocked_header_missing:"找不到完整的开头标签",
     recent_line: "近一周发过相同的句子，这次不重复发", disliked_gesture: "避开明确说过不喜欢的互动",
     reply_pressure: "去掉催促回复的内容", unconfirmed_sleep_duration: "没有确认补睡时长",
     unconfirmed_proposal: "提议尚未确认，不追问决定",
@@ -341,7 +388,7 @@
         <div class="note">${esc(route)} · ${esc(reviewModel[item.model] || "未分类")}</div>
         ${rationale ? `<p class="review-summary"><strong>生成时的简述：</strong>${esc(rationale)}</p>` : ""}
         <div class="step">3 · 最后怎么处理</div>
-        <div class="note">程序核对：${esc(reviewReasons[item.reason] || "已结束")}</div>
+        <div class="note">程序核对：${esc(reviewReasons[item.checks?.includes("review_metadata_blocked") ? "review_metadata_blocked" : item.reason] || "已结束")}</div>
         ${segmentSteps.length ? `<div class="note">${esc(segmentSteps.join(" → "))}</div>` : ""}
         ${details.length ? `<ul>${details.map((detail) => `<li>${esc(detail)}</li>`).join("")}</ul>` : ""}
       </article>`;
@@ -390,16 +437,9 @@
         event = `无（${it.event.label} 已结束）`;
         eventTitle = "事件已过期，还没被清理；下一条消息进来会清掉";
       }
-      // 在场：没记录时默认就是「在身边」（离开要靠关键词命中才会记）
-      const awayKw = (((state.config || {}).custom_engine || {}).away_keywords) || [];
+      // 没有及时有效的证据时保持未知。
       const togetherOn = !!(it.together && it.together.active);
       const awayOn = !!(it.away && it.away.active);
-      const away = it.away
-        ? (it.away.active ? "离开：" + (it.away.reason || "—") : (togetherOn ? "在一起" : "位置还不确定"))
-        : (togetherOn ? "在一起" : "位置还不确定");
-      const awayTitle = awayKw.length
-        ? "命中离开关键词会显示「离开：原因」，回来会清掉；命中「一起/牵手」这类同行词会记为「在一起」"
-        : "「在场状态」里还没填离开关键词，所以永远显示在身边";
       const sleep = (() => {
         const s = it.sleep;
         if (!s || !s.state) return "—";
@@ -418,16 +458,18 @@
       })();
       const appointment = (() => {
         const a = it.appointment;
-        if (!a || !a.at) return "—";
-        const time = [a.date_text, a.time_text || L.fmtClock(a.at)].filter(Boolean).join(' ');
+        if (!a || !a.at) return "暂无约定";
+        const time = hk(a.at);
+        const now = a.observed_at || Date.now()/1000;
         const name = a.label || "";
         const more = a.pending > 1 ? ` · 另有 ${a.pending - 1} 个` : "";
         if (a.stage === "due" && a.follow_up_at) {
-          return `${time} ${name} · 到点了，${L.fmtClock(a.follow_up_at)} 没回就补一句${more}`;
+          return `${time} ${name} · 到点了，${hk(a.follow_up_at)} 没回就补一句${more}`;
         }
+        if (a.lead_at && a.lead_at > now && a.lead_at < a.at) return `${time} ${name} · ${hk(a.lead_at)} 提前提醒${more}`;
         if (a.stage === "lead") return `${time} ${name} · 已提前说过${more}`;
         if (a.stage === "due") return `${time} ${name} · 已到点${more}`;
-        return `${time} ${name} · 还有 ${L.fmtDuration(a.at - Date.now() / 1000)}${more}`;
+        return `${time} ${name} · ${a.at > now ? "还有 " + L.fmtDuration(a.at - now) : "已到提醒时间"}${more}`;
       })();
       const appointmentTitle = it.appointment && it.appointment.raw
         ? `从「${it.appointment.raw}」认出来的；点下面的「清除约定」可以删掉`
@@ -483,12 +525,19 @@
           <span class="badge ${phase[1]}">${phase[0]}</span>
         </div>
         <div class="kv">
-          <div><div class="k">下次触发</div><div class="v" title="${esc(nextClock ? "预计 " + nextClock : "还没有排程")}">${esc(next)}</div></div>
+          <div><div class="k">下次检查</div><div class="v" title="${esc(nextClock ? "预计 " + nextClock : "还没有排程")}">${esc(next)}</div></div>
           <div><div class="k">未回复</div><div class="v" title="已连续未回复 / 设定的上限，达到上限会暂停主动消息">${esc(it.unanswered)}/${esc(limit)}</div></div>
           <div><div class="k">当前事件</div><div class="v" title="${esc(eventTitle)}">${esc(event)}</div></div>
-          <div><div class="k">在场</div><div class="v" title="${esc(awayTitle)}">${esc(away)}</div></div>
           <div><div class="k">睡眠</div><div class="v">${esc(sleep)}</div></div>
-          <div><div class="k">约定</div><div class="v" title="${esc(appointmentTitle)}">${esc(appointment)}</div></div>
+          <div><div class="k">约定 · 香港时间</div><div class="v" title="${esc(appointmentTitle)}">${esc(appointment)}</div></div>
+        </div>
+        <div class="position-box">
+          <strong>你们在哪儿</strong>
+          <div class="positions" role="group" aria-label="纠正位置">
+            ${[["together","在一起",togetherOn],["away","在外面",awayOn],
+              [awayOn?"clear-away":"clear-together","先不确定",!awayOn&&!togetherOn]]
+              .map(([op,title,on])=>`<button class="btn ghost" data-act="task" data-op="${op}" data-umo="${esc(it.umo)}" aria-pressed="${on}" ${on?"disabled":""}>${title}</button>`).join("")}
+          </div>
         </div>
         <div class="task-actions">
           <button class="btn sm ghost" data-act="task" data-op="preview" data-umo="${esc(it.umo)}">生成预览</button>
@@ -498,13 +547,6 @@
           <button class="btn sm ghost" data-act="task" data-op="clear-event" data-umo="${esc(it.umo)}">结束活动</button>
           <button class="btn sm ghost" data-act="task" data-op="clear-sleep" data-umo="${esc(it.umo)}">清除睡眠</button>
           <button class="btn sm ghost" data-act="task" data-op="clear-appointment" data-umo="${esc(it.umo)}">清除约定</button>
-          ${togetherOn
-            ? `<button class="btn sm ghost" data-act="task" data-op="clear-together" data-umo="${esc(it.umo)}">取消在一起</button>
-               <button class="btn sm ghost" data-act="task" data-op="away" data-umo="${esc(it.umo)}">设为不在身边</button>`
-            : `<button class="btn sm ghost" data-act="task" data-op="together" data-umo="${esc(it.umo)}">设为在一起</button>`}
-          ${!togetherOn && awayOn
-            ? `<button class="btn sm ghost" data-act="task" data-op="clear-away" data-umo="${esc(it.umo)}">回到身边</button>`
-            : ""}
         </div>
         ${scheduleBlock}
         ${logBlock}
@@ -1048,8 +1090,8 @@
       ],
     },
     {
-      section: "custom_engine", title: "约定到点提醒",
-      note: "他说「我上到十二点」就记下来；改完立即生效，不用重启",
+      section: "custom_engine", title: "约定提醒",
+      note: "保存后对所有聊天对象生效",
       paths: [
         "enable_appointment",
         "appointment_lead_enabled", "appointment_lead_minutes",
@@ -1191,6 +1233,7 @@
 
   // 条件显示：与 AstrBot 配置页一致，开关没打开的相关项直接收起来
   function applyConditions() {
+    describeReminders();
     $$("[data-field]").forEach((box) => {
       const [section, path] = box.dataset.field.split(/\.(.+)/);
       const meta = fieldMeta(section, path);
@@ -1215,9 +1258,15 @@
         used[g.section + "." + path] = true;
         return renderField(g.section, path);
       }).join("");
-      return `<div class="card">
+      const reminder = g.paths.includes("enable_appointment");
+      return `<div class="card" ${reminder ? 'id="appointments" tabindex="-1"' : ""}>
         <div class="card-head"><h3>${esc(g.title)}</h3><span class="muted">${esc(g.note)}</span></div>
-        <div class="form-grid">${body}</div>
+        ${reminder ? `<div class="reminder-info">
+          <strong>最近的安排 · 香港时间</strong><p id="upcoming"></p>
+          <p>提醒时间来自聊天里说好的具体事项，每条约定可以有不同的时间。想只提醒一次，保留约定提醒，关闭「提前一句」和「没回再补一句」。</p>
+          <p id="reminder-example" aria-live="polite"></p>
+          <span class="note">上方示例随开关变化。点击下方「保存」才会生效。饭点、催睡和普通聊天单独设置。</span>
+        </div>` : ""}<div class="form-grid">${body}</div>
       </div>`;
     });
 
@@ -1292,6 +1341,8 @@
       </div>`);
 
     $("#config-root").innerHTML = cards.join("");
+    updateUpcoming();
+    describeReminders();
 
     $$("[data-section][data-path]").forEach((el) => {
       const r = limitFor(el.dataset.section, el.dataset.path);
@@ -1478,7 +1529,7 @@
         toast("已设为「不在身边」：不再生成「就在你旁边」", "ok");
       } else if (op === "clear-away") {
         state.tasks = await api("POST", "tasks/action", { action: "clear_away", umo });
-        toast("已回到身边", "ok");
+        toast("已清除外出状态，位置待确认", "ok");
       } else if (op === "undo") {
         const id = Number(btn && btn.dataset ? btn.dataset.id : 0);
         state.tasks = await api("POST", "tasks/action", { action: "undo_decision", id });
@@ -1778,11 +1829,22 @@
     const go = ev.target.closest("[data-go]");
     if (go) {
       if (go.dataset.go === "habits" && $("#habits-umo")) $("#habits-umo").value = $("#ov-umo").value;
-      return document.querySelector('[data-tab="' + go.dataset.go + '"]')?.click();
+      document.querySelector('[data-tab="' + go.dataset.go + '"]')?.click();
+      if (go.dataset.focus === "appointments") {
+        $("#appointments")?.focus({preventScroll:true});
+        $("#appointments")?.scrollIntoView({block:"start"});
+      }
+      if (go.dataset.go === "tasks") {
+        const index = sessionList().findIndex(t => t.umo === $("#ov-umo").value);
+        if (index > 0) $$("#task-list .task")[index]?.scrollIntoView({block:"start"});
+      }
+      return;
     }
     const tab = ev.target.closest("[data-tab]");
     if (tab) {
       state.tab = tab.dataset.tab;
+      if (state.tab === "tasks") renderTasks();
+      if (state.tab === "config") updateUpcoming();
       $(".main").scrollTop = 0;
       $$(".tab").forEach(t => t.setAttribute("aria-current",t === tab ? "page" : "false"));
       $$(".tab").forEach((t) => t.classList.toggle("active", t === tab));
@@ -1807,10 +1869,8 @@
       try { localStorage.setItem("miniLarge",on ? "1" : "0"); } catch {}
       return;
     }
-    if (act === "due-only" || act === "rhythm-toggle") {
-      const patch = act === "due-only"
-        ? {appointment_lead_enabled:false, appointment_followup_enabled:false}
-        : {learn_rhythm:state.config?.custom_engine?.learn_rhythm===false};
+    if (act === "rhythm-toggle") {
+      const patch = {learn_rhythm:state.config?.custom_engine?.learn_rhythm===false};
       if (!confirm("此设置会影响所有聊天对象，确认保存吗？")) return;
       el.disabled = true;
       try {
@@ -1860,6 +1920,9 @@
     }
   });
 
+  document.addEventListener("input", ev => {
+    if (ev.target.closest("#appointments")) describeReminders();
+  });
   document.addEventListener("change", (ev) => {
     const t = ev.target;
     if (t && t.dataset && (t.dataset.section || t.dataset.sync)) applyConditions();

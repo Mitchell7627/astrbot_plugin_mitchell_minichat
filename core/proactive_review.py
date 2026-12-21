@@ -143,11 +143,13 @@ def read_draft(text):
 _ROUTES = {"topic", "catch_up", "persona_greeting", "greeting", "quiet", "social_answered"}
 _MODELS = {*_SEND.values(), *_SKIP.values(), "model_self_skip", "model_unreported", "model_bad_label", "not_needed"}
 _RESULTS = {
+    "review_metadata_blocked",
     "event_followup_wait",
     "delivery", "proactive_self_skip", "proactive_filtered", "clock_conflict", "same_text", "similar_text", "same_topic",
     "outreach_waiting_for_reply", "social_answered", "stale_generation", "empty_generation", "sleeping", "cancelled", "error",
 }
 _CHECKS = {
+    "blocked_unknown_label", "blocked_body_boundary", "blocked_joined_header", "blocked_header_missing",
     "recent_line", "disliked_gesture",
     "unconfirmed_sleep_duration",
     "unconfirmed_proposal", "unconfirmed_hair", "command_tail", "same_topic", "unconfirmed_idle_guess", "unsolicited_sleep_nudge",

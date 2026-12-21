@@ -842,7 +842,7 @@ def stage_of(ap, now: float, cfg: dict):
         if not ap.get("due_sent_at"):
             return "due"
         follow_at = float(ap.get("follow_up_at") or 0)
-        if (follow_at and now >= follow_at - 60
+        if (cfg.get("followup_enabled", True) and follow_at and now >= follow_at - 60
                 and int(ap.get("follow_ups") or 0) < int(cfg.get("max_followups") or 0)):
             return "follow"
         return None
