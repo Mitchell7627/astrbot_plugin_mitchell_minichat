@@ -14,11 +14,11 @@ import copy
 import json
 import math
 import time
-from datetime import datetime
 from pathlib import Path
 
 from astrbot.api import logger
 
+from .wall_time import wall_time
 from .probability import dual_forecast
 from .reply_guard import inspect_proactive_text, inspect_text
 from .sleep_reminder import DEFAULT_REMINDER_HINT
@@ -709,7 +709,7 @@ class PanelService:
         return umo
 
     async def _generated_proactive_text(self, runner, umo, cid, snapshot):
-        dialogue = await runner._proactive_input(umo, cid, datetime.now())
+        dialogue = await runner._proactive_input(umo, cid, wall_time())
         text = await runner._generate(umo, cid=cid, dialogue=dialogue)
         authored_text, *_ = inspect_proactive_text(text or "")
         text, _ = runner.ground_proactive_reply(authored_text, snapshot, dialogue, umo=umo)
@@ -1219,7 +1219,7 @@ class PanelService:
                     if rule.get(field) not in (None, '') and not math.isfinite(float(rule[field])):
                         raise ValueError('non-finite rule value')
                 ttl = int(rule.get('ttl_minutes') or 45)
-                datetime.fromtimestamp(time.time() + ttl * 60)
+                wall_time(time.time() + ttl * 60)
             except (TypeError, ValueError, OverflowError, OSError):
                 raise PanelError('E_BAD_REQUEST', '规则时长或加成不合法') from None
             rule.setdefault("__template_key", "event_rule")

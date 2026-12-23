@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 import re
 
+from .wall_time import epoch
 from . import proactive_quality as q
 from . import text_rules as rules
 
@@ -54,12 +55,12 @@ def build(rows, cid, turns, now):
     # disambiguate a reference to last night without widening the model context.
     timed = tuple((v, at) for v, at in turns if at and at <= now and (now.date() - at.date()).days <= 1)
     scope = q._hash(str(cid))
-    recent = [r for r in q.recent(rows, now.timestamp()) if cid and r.get("scope") == scope
-              and now.timestamp() - r["at"] < 12 * 3600][-3:]
+    recent = [r for r in q.recent(rows, epoch(now)) if cid and r.get("scope") == scope
+              and epoch(now) - r["at"] < 12 * 3600][-3:]
     topics = {dish: row["at"] for row in recent for dish in row.get("dishes", ()) if _FOOD.fullmatch(dish)}
     for value, at in timed:
         for dish in _FOOD.findall(q._QUOTED.sub("", value)):
-            if dish in topics and at.timestamp() > topics[dish]:
+            if dish in topics and epoch(at) > topics[dish]:
                 topics.pop(dish, None)
     return Flow(frozenset(topics), any(r.get("quiet_check") for r in recent), timed)
 
@@ -163,6 +164,6 @@ def unsupported_followup(line, turns, appointments, now):
         if topic[0] in visible and not re.search(r"如果|要是|听说|他说|她说|朋友说|假装", visible):
             return bool(re.search(r"不想|不吃|没说|不要|取消|改天|再说|吃完|已经|决定了|定好了", visible))
     return not any(
-        topic[0] in str(item.get("label", "")) and item.get("stage") != "done" and item.get("at", 0) > now.timestamp()
+        topic[0] in str(item.get("label", "")) and item.get("stage") != "done" and item.get("at", 0) > epoch(now)
         for item in appointments
     )

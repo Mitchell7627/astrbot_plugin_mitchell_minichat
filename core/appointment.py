@@ -13,6 +13,7 @@ import re
 from datetime import date as CalendarDate, datetime, timedelta
 from typing import NamedTuple
 
+from .wall_time import epoch, wall_time
 from . import text_rules as rules
 
 TAG = "[Minichat]"
@@ -358,21 +359,21 @@ def _dated_at(clock: dict, marker: _DayMarker, now: datetime, days: int, max_hou
         # future_days=0 保持旧的仅本日兼容模式。
         dated_hours = (days + 1) * 24 if days else max_hours
         at = resolve_clock(clock, now, dated_hours, anchored=bool(clock.get('reverse')))
-        if at is not None and at <= now.timestamp() - 300:
+        if at is not None and at <= epoch(now) - 300:
             return None
-        if at is not None and clock.get('period') != 'night' and datetime.fromtimestamp(at).date() != now.date():
+        if at is not None and clock.get('period') != 'night' and wall_time(at).date() != now.date():
             return None
-        if (at is not None and datetime.fromtimestamp(at).date() != now.date()
-                and at - now.timestamp() > max_hours * 3600):
+        if (at is not None and wall_time(at).date() != now.date()
+                and at - epoch(now) > max_hours * 3600):
             # 「今晚一点」隐含跨到次日，继续遵守既有的夜间小时保护。
             return None
         return at
     anchor = now.replace(year=marker.target.year, month=marker.target.month, day=marker.target.day,
                          hour=0, minute=0, second=0, microsecond=0)
     at = resolve_clock(clock, anchor, (days + 2) * 24, anchored=bool(clock.get('reverse')))
-    if at is None or at <= now.timestamp() - 300:
+    if at is None or at <= epoch(now) - 300:
         return None
-    if (datetime.fromtimestamp(at).date() - now.date()).days > days:
+    if (wall_time(at).date() - now.date()).days > days:
         return None
     return at
 
@@ -488,7 +489,7 @@ def _resolve_base(base: datetime, period: str | None, now: datetime, max_hours: 
 
     if (base - now).total_seconds() > max_hours * 3600:
         return None
-    return base.timestamp()
+    return epoch(base)
 
 
 def resolve_at(hour: int, minute: int, period: str | None,
@@ -508,7 +509,7 @@ def resolve_clock(clock: dict, now: datetime, max_hours: int, *, anchored: bool 
     base -= timedelta(minutes=reverse['minutes'])
     if anchored:
         # 明确日期以目标钟点为锚；「明天凌晨差一刻零点」落在今天23:45。
-        return base.timestamp() if base <= now + timedelta(hours=max_hours) else None
+        return epoch(base) if base <= now + timedelta(hours=max_hours) else None
     return _resolve_base(base, clock.get('period'), now, max_hours)
 
 
@@ -520,7 +521,7 @@ def _find_event(text: str, clock: dict, keywords: dict):
 
     # 「明天，下午三点，我要开会」只允许纯时间短句连接紧邻活动。
     temporal = text[left:right]
-    for marker in sorted(_day_markers(temporal, datetime.now()), reverse=True):
+    for marker in sorted(_day_markers(temporal, wall_time()), reverse=True):
         temporal = temporal[:marker.start] + ' ' * (marker.end - marker.start) + temporal[marker.end:]
     local_start, local_end = start - left, end - left
     temporal = temporal[:local_start] + ' ' * (local_end - local_start) + temporal[local_end:]
@@ -551,7 +552,7 @@ def _find_event(text: str, clock: dict, keywords: dict):
 
 
 def _day_seconds(ts: float, now: datetime) -> int:
-    moment = datetime.fromtimestamp(ts)
+    moment = wall_time(ts)
     return moment.hour * 3600 + moment.minute * 60
 
 
@@ -685,8 +686,8 @@ def _parse_one(text: str, now: datetime, cfg: dict, force: bool = False, candida
             if event and force:
                 minutes = cn_to_int(remain.group(1))
                 if minutes and 0 < minutes <= max_hours * 60:
-                    at = now.timestamp() + minutes * 60
-                    moment = datetime.fromtimestamp(at)
+                    at = epoch(now) + minutes * 60
+                    moment = wall_time(at)
                     out["hit"] = {
                         "at": at, "label": event[0], "kind": event[1],
                         "time_text": moment.strftime("%H:%M"),
@@ -795,7 +796,7 @@ def _parse_one(text: str, now: datetime, cfg: dict, force: bool = False, candida
         choices = [now.replace(hour=h, minute=clock['m'], second=0, microsecond=0)
                    for h in sorted({clock['h'] % 12, clock['h'] % 12 + 12})]
         choices += [v + timedelta(days=1) for v in choices]
-        nearest = min(v for v in choices if v.timestamp() > now.timestamp())
+        nearest = min(v for v in choices if epoch(v) > epoch(now))
         clock = {**clock, 'h': nearest.hour}
         if nearest.date() != now.date():
             day = _DayMarker(0, 0, False, nearest.date())
@@ -813,7 +814,7 @@ def _parse_one(text: str, now: datetime, cfg: dict, force: bool = False, candida
         out["gray"] = {"text": text, "reason": "时间说法模糊", "kind": "vague", "idx": idx}
         return out
 
-    moment = datetime.fromtimestamp(at)
+    moment = wall_time(at)
     out["hit"] = {
         "at": at,
         "label": label,
@@ -949,8 +950,8 @@ def build_hint(ap: dict, shot: str, now: datetime, template: str = "") -> str:
     if not isinstance(ap, dict) or not shot:
         return ""
     at = float(ap.get("at") or 0)
-    moment = datetime.fromtimestamp(at) if at > 0 else now
-    minutes_left = max(1, int(round((at - now.timestamp()) / 60))) if at > 0 else 0
+    moment = wall_time(at) if at > 0 else now
+    minutes_left = max(1, int(round((at - epoch(now)) / 60))) if at > 0 else 0
     kind = str(ap.get("kind") or "end")
     body = template or (DUE_HINTS_BY_KIND.get(kind, "") if shot == "due" else "") \
         or DEFAULT_HINTS.get(shot) or ""

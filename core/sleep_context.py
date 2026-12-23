@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import re
 
+from .wall_time import epoch, wall_time
 from . import text_rules as rules
 from .appointment import _selected_day, find_clock
 from .splitter import split_text
@@ -81,14 +82,14 @@ def morning_evidence(turns, appointments, now: datetime) -> MorningEvidence:
                 or item.get("deferred")):
             continue
         try:
-            when = datetime.fromtimestamp(float(item.get("at") or 0), now.tzinfo)
+            when = wall_time(float(item.get("at") or 0), now.tzinfo)
             if int(item.get("fails") or 0) >= 2:
                 continue
             # History often has minute precision. Within a correction's minute,
             # prefer the user's correction over an appointment's second timestamp.
-            newly_booked = not correction or float(item.get("created_at") or 0) >= (
+            newly_booked = not correction or float(item.get("created_at") or 0) >= epoch(
                 correction + timedelta(minutes=1)
-            ).timestamp()
+            )
         except (ValueError, TypeError, OverflowError, OSError):
             continue
         if newly_booked and when > now and when.date() == day and when.hour < 12 and when not in alarms:

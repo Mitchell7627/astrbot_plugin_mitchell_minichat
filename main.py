@@ -420,9 +420,9 @@ class ProactiveMiniPlugin(star.Star):
             def refine(text):
                 return timed_sleep.refine_confirmation(text, self._timed_sleep_reply_result(event))
         elif needs_timing_check(response_text(response)):
-            from datetime import datetime
+            from .core.wall_time import wall_time
 
-            now = datetime.now()
+            now = wall_time()
             event_text = getattr(event, "message_str", "") or ""
             try:
                 turns, appointments = await asyncio.wait_for(self.runner.chat_timing_evidence(

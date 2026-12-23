@@ -20,6 +20,7 @@ from astrbot.api import logger
 from astrbot.core.message.components import Plain
 from astrbot.core.message.message_event_result import MessageChain
 
+from .wall_time import epoch, wall_time
 from .interval_sampler import (
     EVENT_BOOST_BASELINE,
     MODE_EVENT,
@@ -137,7 +138,7 @@ def _split_nicknames(raw) -> tuple[str, ...]:
 
 
 def time_text(now: datetime | None = None) -> str:
-    now = now or datetime.now()
+    now = now or wall_time()
     week = "一二三四五六日"[now.weekday()]
     return now.strftime("%Y年%m月%d日 ") + f"周{week} " + now.strftime("%H:%M")
 
@@ -360,7 +361,7 @@ class Runner:
         try:
             turns = list(turns)
             if self._learn_enabled(umo) and self._has_current_scene(umo, cid):
-                rhythm.learn(self.store, umo, ((text, at.timestamp()) for text, at in turns), time.time(), replay=True)
+                rhythm.learn(self.store, umo, ((text, epoch(at)) for text, at in turns), time.time(), replay=True)
                 discovery.bootstrap(self.store.get(umo, "rhythm"), history, time.time())
                 self.store.save()
             if self.habits.learn(umo, turns, local_now(time.time())):
@@ -455,12 +456,12 @@ class Runner:
             raise ValueError("请检查约定开关和事项的有效期")
         target = datetime.fromisoformat(note["day"] + "T" + clock).replace(tzinfo=HKT)
         delta = (target.date() - local_now(now).date()).days
-        if (target.timestamp() <= now or delta > cfg["future_days"]
-                or (delta == 0 and target.timestamp()-now > cfg["max_hours"]*3600)):
+        if (epoch(target) <= now or delta > cfg["future_days"]
+                or (delta == 0 and epoch(target)-now > cfg["max_hours"]*3600)):
             raise ValueError("时间已过或超出约定范围")
         if len([x for x in self._appointments(umo) if x.get("stage") != "done"]) >= APPOINTMENT_MAX_SLOTS:
             raise ValueError("约定已满，请先整理聊天安排")
-        if not self._register_appointment(umo, dict(at=target.timestamp(), label=key, kind="start",
+        if not self._register_appointment(umo, dict(at=epoch(target), label=key, kind="start",
                                                   date_text=note["day"], time_text=clock, source="profile")):
             raise ValueError("这个时刻已有约定，或今日额度已满")
         del row["notes"][key]
@@ -958,7 +959,7 @@ class Runner:
         if self.is_sleeping(umo):
             return None
 
-        now = datetime.now()
+        now = wall_time()
         ts = time.time()
         self._expire_timed_sleep(umo, ts)
         state = self._sleep_state(umo) or {}
@@ -1030,7 +1031,7 @@ class Runner:
 
     def _current_sleep_window(self, cfg: dict, now: datetime | None = None) -> dict | None:
         """此刻正落在哪个提醒窗口里（夜窗优先）。"""
-        now = now or datetime.now()
+        now = now or wall_time()
         for window in self._sleep_windows(cfg):
             if in_remind_window(window["start"], window["end"], now):
                 return window
@@ -1078,7 +1079,7 @@ class Runner:
         if self.is_sleeping(umo):
             return False
 
-        now = datetime.now()
+        now = wall_time()
         ts = time.time()
         self._expire_timed_sleep(umo, ts)
         state = self._sleep_state(umo) or {}
@@ -1432,7 +1433,7 @@ class Runner:
             f"{TAG} 记下约定：{record['time_text']} {record['label']}（原话「{record['raw']}」）"
         )
         # 结束类约定（18:00 下课）同时约束当前事件：到点就结束，不能按自己的 TTL 继续挂。
-        if record["kind"] == "end" and at > now and datetime.fromtimestamp(at).date() == datetime.now().date():
+        if record["kind"] == "end" and at > now and wall_time(at).date() == wall_time().date():
             self._align_event_to_end(umo, record["label"], at, record["time_text"])
         return True
 
@@ -1679,7 +1680,7 @@ class Runner:
             item = self._next_appointment(umo, now, executable=True) or {}
         cfg = self._appointment_cfg()
         template = cfg["hint"] if shot == "due" else ""
-        body = build_appointment_hint(item, shot, datetime.now(), template)
+        body = build_appointment_hint(item, shot, wall_time(), template)
         if item.get("deferred"):
             # 延迟补发不能沿用「刚到点/刚开始」的模板，也别写死「昨晚」：
             # 白天 12:00 的约定同样可能因为午睡延到 13:01。
@@ -1764,7 +1765,7 @@ class Runner:
                     and not re.search(r"已经|刚才|刚刚|之前|过去", clause)
                     and now.replace(hour=clock["h"] + 12, minute=clock["m"], second=0, microsecond=0) > now
                 )
-                if not future_intent and (at is None or at <= now.timestamp() + 60):
+                if not future_intent and (at is None or at <= epoch(now) + 60):
                     continue
             # 非本日日期即使写的是当前钟点，也不能成为「正在做」。
             start = rules.clause_start(text, idx, None)
@@ -1833,7 +1834,7 @@ class Runner:
         spans = [(marker.start(), marker.end() if explicit else marker.start() + 1)]
         if clock:
             spans.append((clock["idx"], clock["idx"] + clock["length"]))
-        spans.extend((m.start, m.end) for m in appointment_day_markers(value, datetime.now()))
+        spans.extend((m.start, m.end) for m in appointment_day_markers(value, wall_time()))
         remaining = value
         for start, end in sorted(spans, reverse=True):
             remaining = remaining[:start] + " " * (end - start) + remaining[end:]
@@ -1881,15 +1882,15 @@ class Runner:
                     or rules.is_third_person_clause(text, anchor)
                     or (rules.is_second_person_clause(text, anchor) and not wake_cancel)
                     or (rules.is_far_past_clause(text, anchor)
-                        and not appointment_day_markers(value, datetime.now()))):
+                        and not appointment_day_markers(value, wall_time()))):
                 continue
             clock = find_appointment_clock(value)
             date_idx = clock["idx"] if clock else marker.start()
             date_len = clock["length"] if clock else len(marker.group())
-            day = appointment_selected_day(text, clause.start() + date_idx, date_len, now=datetime.now())
+            day = appointment_selected_day(text, clause.start() + date_idx, date_len, now=wall_time())
             if day is not None and day.target is None:
                 continue
-            if day is None and not appointment_day_supported(text, clause.start() + date_idx, date_len, now=datetime.now()):
+            if day is None and not appointment_day_supported(text, clause.start() + date_idx, date_len, now=wall_time()):
                 continue
             described, cancel_all, unknown_item = self._cancel_target(value, marker, clock, all_words)
             if marker.group() in ("不用了", "不要了", "算了") and not (
@@ -1903,10 +1904,10 @@ class Runner:
                     continue
                 if item.get("stage") == "done":
                     continue
-                moment = datetime.fromtimestamp(_as_float_safe(item.get("original_at") or item.get("at")))
+                moment = wall_time(_as_float_safe(item.get("original_at") or item.get("at")))
                 if day is not None:
-                    target = appointment_dated_at(clock, day, datetime.now(), 365) if clock else None
-                    target_day = datetime.fromtimestamp(target).date() if target else day.target
+                    target = appointment_dated_at(clock, day, wall_time(), 365) if clock else None
+                    target_day = wall_time(target).date() if target else day.target
                     if moment.date() != target_day:
                         continue
                 if clock:
@@ -1915,7 +1916,7 @@ class Runner:
                     if clock.get("period") == "night" and (clock["h"] == 12 or clock["h"] <= 5):
                         anchor_day -= timedelta(days=1)
                     resolved = resolve_appointment_clock(clock, anchor_day, 48)
-                    target = datetime.fromtimestamp(resolved) if resolved is not None else None
+                    target = wall_time(resolved) if resolved is not None else None
                     hour = target.hour if target else clock["h"]
                     if moment.minute != clock["m"] or moment.hour != hour:
                         # 裸「三点」与下午三点仍可匹配，但明确时段不可混淆。
@@ -1981,8 +1982,8 @@ class Runner:
             for item in pending:
                 aliases = self._APPOINTMENT_ALIASES.get(item.get('label'), (item.get('label'),))
                 residue = described
-                head_days = appointment_day_markers(residue, datetime.now())
-                item_day = datetime.fromtimestamp(_as_float_safe(item.get('original_at') or item.get('at'))).date()
+                head_days = appointment_day_markers(residue, wall_time())
+                item_day = wall_time(_as_float_safe(item.get('original_at') or item.get('at'))).date()
                 if any(m.target != item_day for m in head_days):
                     continue
                 for m in sorted(head_days, reverse=True):
@@ -1998,18 +1999,18 @@ class Runner:
             if len(choices) == 1:
                 original = choices[0]
                 old_at = _as_float_safe(original.get('original_at') or original.get('at'))
-                old_day = datetime.fromtimestamp(old_at)
+                old_day = wall_time(old_at)
                 target = tail.strip()
                 if not clock.get('period') and clock['h'] <= 12:
                     # 省略上午/下午时继承原约定的半天；日期同样继承而非改记今天。
                     period = '下午' if old_day.hour >= 12 else '上午'
                     target = tail[:clock['idx']] + period + tail[clock['idx']:]
-                if not appointment_day_markers(target, datetime.now()):
+                if not appointment_day_markers(target, wall_time()):
                     target = old_day.strftime('%Y年%m月%d日') + target
                 # 只允许时间、日期和语气词，不接受新事项或失败说明残留。
                 scan = target
                 target_clock = find_appointment_clock(scan)
-                spans = [(m.start, m.end) for m in appointment_day_markers(scan, datetime.now())]
+                spans = [(m.start, m.end) for m in appointment_day_markers(scan, wall_time())]
                 if target_clock:
                     spans.append((target_clock['idx'], target_clock['idx'] + target_clock['length']))
                 for a, b in sorted(spans, reverse=True):
@@ -2018,7 +2019,7 @@ class Runner:
                     scan = scan.replace(word, '')
                 scan = re.sub(r'凌晨|早上|早晨|上午|中午|正午|下午|午后|傍晚|晚上|夜里|晚间|吧|呀|啊|啦|哦|喔|就行|就好|了|\s', '', scan)
                 if not scan:
-                    parsed = parse_appointment(target + original['label'], datetime.now(), cfg)
+                    parsed = parse_appointment(target + original['label'], wall_time(), cfg)
                     hit = parsed.get('hit')
                     if hit and not parsed.get('gray'):
                         hit.update(reschedule=True, replace_at=old_at, raw=value.strip()[:20])
@@ -2040,7 +2041,7 @@ class Runner:
     def _register_appointment(self, umo: str, hit: dict) -> bool:
         """所有登记路径在最终同步提交时共享每日额度与计数。"""
         counter = self.store.get(umo, "appointment_counter") or {}
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = wall_time().strftime("%Y-%m-%d")
         used = _as_int(counter.get("n"), 0) if counter.get("date") == today else 0
         limit = self._appointment_cfg()["max_per_day"]
         if limit and used >= limit:
@@ -2072,7 +2073,7 @@ class Runner:
         if not cfg["enable"] or not text or not text.strip():
             return False, None
 
-        result = parse_appointment(text, datetime.now(), cfg)
+        result = parse_appointment(text, wall_time(), cfg)
         for item in result["dropped"]:
             self._dec_buffer.append({
                 "kind": "appointment",
@@ -2192,7 +2193,7 @@ class Runner:
         只静音 2 小时，凌晨 02:30 就恢复主动消息——正好在睡觉。
         """
         quiet_hours = max(1.0, float(cfg.get("sleep_quiet_hours") or 8.0))
-        dt = datetime.fromtimestamp(now)
+        dt = wall_time(now)
         cur = dt.hour * 60 + dt.minute
         wake_parsed = _parse_hhmm(cfg.get("wake_time"))
         wake_min = (wake_parsed[0] * 60 + wake_parsed[1]) if wake_parsed else 8 * 60
@@ -2261,7 +2262,7 @@ class Runner:
                     return False
             when = self._message_time(message)
             if when is not None:
-                return oldest <= when.timestamp() <= received_at
+                return oldest <= epoch(when) <= received_at
             if message.get("role") == "user":
                 return False
         return False
@@ -2370,7 +2371,7 @@ class Runner:
                 "last_reminded_at": _as_float_safe(prev.get("last_reminded_at")),
             })
             store.pop(umo, "active_event")  # 睡了，清掉其它活动事件
-            until = time.strftime("%H:%M", time.localtime(wake_at))
+            until = wall_time(wake_at).strftime("%H:%M")
             logger.info(f"{TAG} 进入睡眠免打扰（命中“{sleep_kw}”），到 {until} 前不再主动开口")
             return True
 
@@ -2405,7 +2406,7 @@ class Runner:
                 "reminded": self._reminded_marks(prev),
                 "last_reminded_at": _as_float_safe(prev.get("last_reminded_at")),
             })
-            at = time.strftime("%H:%M", time.localtime(remind_at))
+            at = wall_time(remind_at).strftime("%H:%M")
             logger.info(
                 f"{TAG} 进入待睡等待（命中“{wait_kw}”），{minutes} 分钟后（{at}）提醒一次"
             )
@@ -2443,7 +2444,7 @@ class Runner:
             return f"现在到了用户指定的 {local_now(timed_at):%H:%M} 催睡时间，轻声提醒他休息。"
         override = self.plugin.web_override("reminder_hint") if hasattr(self.plugin, "web_override") else None
         if override:
-            now = datetime.now()
+            now = wall_time()
             return str(override).replace("{{time}}", now.strftime("%H:%M"))
         return build_reminder_hint({} if timed_at else self._sleep_state(umo) or {})
 
@@ -2457,7 +2458,7 @@ class Runner:
         state = self._sleep_state(umo)
         if not isinstance(state, dict):
             state = {"started_at": now, "keyword": "自动提醒"}
-        window = self._current_sleep_window(cfg, datetime.now())
+        window = self._current_sleep_window(cfg, wall_time())
         key = window["key"] if window else "custom"
         marks = self._reminded_marks(state)
         marks[key] = now
@@ -2854,7 +2855,7 @@ class Runner:
         state = self._sleep_state(umo)
         if not state or state.get("state") != STATE_SLEEPING:
             return
-        planned = parse_appointment(text, datetime.now(), self._appointment_cfg()).get('hit')
+        planned = parse_appointment(text, wall_time(), self._appointment_cfg()).get('hit')
         if planned and planned.get('kind') == 'wake' and planned['at'] > time.time():
             return
         kw = self._match_wake(text)
@@ -3315,7 +3316,7 @@ class Runner:
             logger.info(f"{TAG} 约定灰度跳过：没有可用的模型")
             return
         self._appt_gray_calls.append(time.time())
-        now = datetime.now()
+        now = wall_time()
         user_prompt = (
             f"句：{text}\n"
             f"现在：{now.strftime('%H:%M')} 周{'一二三四五六日'[now.weekday()]}"
@@ -3339,7 +3340,7 @@ class Runner:
         if cand.get("snapshot") != self.store.get(umo, APPOINTMENT_KEY):
             logger.info(f"{TAG} 约定灰度放弃：等模型期间约定已经变了")
             return
-        reference = datetime.fromtimestamp(_as_float_safe(cand.get("reference_at")) or time.time())
+        reference = wall_time(_as_float_safe(cand.get("reference_at")) or time.time())
         result = parse_appointment(text, reference, self._appointment_cfg(), force=True)
         hit = result.get("hit")
         if not hit or hit['at'] <= time.time() - 300:
@@ -3666,7 +3667,7 @@ class Runner:
         if appt_hit:
             return (appt_rest if appt_rest and appt_rest.strip() else None), True
 
-        text = self._mask_future_clock(text, datetime.now())
+        text = self._mask_future_clock(text, wall_time())
         if not text.strip():
             return None, False
 
@@ -4423,7 +4424,7 @@ class Runner:
         if presence == "together" and not together:
             scene = ("unknown", *scene[1:])
         appointments = tuple(self._appointments(umo))
-        moment = datetime.fromtimestamp(now)
+        moment = wall_time(now)
         meal = quality.meal_context(meal_turns, moment)
         facts = quality.scene_facts(turns, moment)
         if presence == "away":
@@ -4506,9 +4507,9 @@ class Runner:
         text = self._plain_content(item.get("content")).split("<system_reminder>", 1)[0].strip()
         lines = text.splitlines()
         suffixes = {self._receipt_hash("\n".join(lines[i:])) for i in range(max(0, len(lines) - 8), len(lines))}
-        minute = stamp.timestamp()
+        minute = epoch(stamp)
         matches = {at for at, digest in receipts if 0 <= at - minute < 60 and digest in suffixes}
-        return datetime.fromtimestamp(next(iter(matches))) if len(matches) == 1 else stamp
+        return wall_time(next(iter(matches))) if len(matches) == 1 else stamp
 
     def _proactive_plan_evidence(self, dialogue, receipts=()):
         for item in reversed(dialogue):
@@ -4534,7 +4535,7 @@ class Runner:
     def _proactive_voice_evidence(self, umo, cid, history, now):
         scope = self.store.get(umo, "scene_conversation") or {}
         since = _as_float_safe(scope.get("since")) if scope.get("id") == cid else 0
-        current = now.timestamp()
+        current = epoch(now)
         delivered = [int(row["at"]) for row in quality.recent(self.store.get(umo, "proactive_recent", []), current)
                      if row["at"] >= max(since, current - 8 * 3600)][-2:]
         replies = []
@@ -4549,25 +4550,25 @@ class Runner:
                 seen_user = stamp
                 body = self._plain_content(item.get("content")).split("<system_reminder>", 1)[0]
                 if stamp and awake_clause(body):
-                    last_awake = max(last_awake, stamp.timestamp())
+                    last_awake = max(last_awake, epoch(stamp))
                 continue
             if item.get("role") != "assistant" or item.get("tool_calls"):
                 continue
             around = stamp or seen_user
-            if around is None or not max(since, current - 12 * 3600) <= around.timestamp() <= current:
+            if around is None or not max(since, current - 12 * 3600) <= epoch(around) <= current:
                 continue
             body = self._plain_content(item.get("content")).split("<system_reminder>", 1)[0].strip()
             clean, _ = inspect_text(body)
             if clean:
                 replies.append(clean)
-                if stamp and int(stamp.timestamp()) in delivered and wake_check(clean.splitlines()[0]):
-                    last_asked_wake = max(last_asked_wake, stamp.timestamp())
+                if stamp and int(epoch(stamp)) in delivered and wake_check(clean.splitlines()[0]):
+                    last_asked_wake = max(last_asked_wake, epoch(stamp))
         return tuple(replies[-30:]), bool(last_asked_wake and last_asked_wake >= last_awake)
 
     def _recent_proactive_status(self, umo, cid, history, now):
         previous = self.store.get(umo, "last_proactive_delivery") or {}
         sent_at = _as_float_safe(previous.get("at"))
-        if previous.get("cid") != cid or not sent_at or not 0 <= now.timestamp() - sent_at < 7200:
+        if previous.get("cid") != cid or not sent_at or not 0 <= epoch(now) - sent_at < 7200:
             return False
         if "status_question" in previous:
             return bool(previous["status_question"])
@@ -4575,7 +4576,7 @@ class Runner:
             if not isinstance(item, dict) or item.get("role") != "assistant":
                 continue
             stamp = self._message_time(item)
-            if stamp and int(stamp.timestamp()) == int(sent_at):
+            if stamp and int(epoch(stamp)) == int(sent_at):
                 body = self._plain_content(item.get("content")).split("<system_reminder>", 1)[0]
                 return quality.asks_generic_status(body)
         return False
@@ -4605,7 +4606,7 @@ class Runner:
                 turns = list(self._proactive_plan_evidence(history, receipts))
         turns.sort(key=lambda turn: turn[1] or datetime.min, reverse=True)
         turns = tuple(turns[:6])
-        local = local_now(now.timestamp())
+        local = local_now(epoch(now))
         paused = self.habits.paused(umo, local)
         cap = settings["history_cap"]
         meal_turns = ()
@@ -4615,8 +4616,8 @@ class Runner:
         topic_turns = tuple((body, stamp) for body, stamp in turns
                             if not (self._COLOCATION_ONLY.fullmatch(body) or paused_meal_in(body, paused, local)
                                     or quality.mentions_deferred_topic(body, deferred)))
-        together = self._co_located(umo, cid, now.timestamp())
-        scene = self._proactive_scene(umo, now=now.timestamp(), cid=cid)
+        together = self._co_located(umo, cid, epoch(now))
+        scene = self._proactive_scene(umo, now=epoch(now), cid=cid)
         outreach = "topic"
         earlier = ()
         has_topic = quality.has_topic(scene, topic_turns, self._appointments(umo), now)
@@ -4645,22 +4646,22 @@ class Runner:
         since = _as_float_safe(scoped.get("since")) if scoped.get("id") == cid else 0
         turns_for_meal = tuple(sorted(dict.fromkeys(
             (body, stamp) for body, stamp in (*turns, *earlier_turns, *meal_turns)
-            if stamp and stamp.timestamp() >= since
+            if stamp and epoch(stamp) >= since
         ), key=lambda turn: turn[1], reverse=True))
-        state = self._capture_proactive_state(umo, cid, now.timestamp(), turns=turns, meal_turns=turns_for_meal)
+        state = self._capture_proactive_state(umo, cid, epoch(now), turns=turns, meal_turns=turns_for_meal)
         cues = outreach_context.cues(turns_for_meal, now, self.store.get(umo, "last_proactive_delivery") or {},
                                      cid, state.replied)
         flow = outreach_flow.build(self.store.get(umo, "proactive_recent", []), cid, turns_for_meal, now)
-        active = self._confirmed_event(umo, cid, now.timestamp())
+        active = self._confirmed_event(umo, cid, epoch(now))
         row = (self.store.get(umo, "rhythm") or {}) if self._has_current_scene(umo, cid) else {}
-        hint, evidence = rhythm.context(row, cid, active, turns_for_meal, now.timestamp(), self._learn_enabled(umo), formal=bool(state.appointments))
+        hint, evidence = rhythm.context(row, cid, active, turns_for_meal, epoch(now), self._learn_enabled(umo), formal=bool(state.appointments))
         if active and active.get("subject") == "her":
-            evidence.update(activity=active.get("name"), remaining=int((active["expires_at"]-now.timestamp())/60))
+            evidence.update(activity=active.get("name"), remaining=int((active["expires_at"]-epoch(now))/60))
         evidence.update(presence=state.scene[0], subject=state.scene[2], phase=state.scene[3],
                         turn_count=len(turns), plans=len(state.appointments), recalled=len(earlier),
                         answered=state.replied, comfort=cues.comfort, arrived=cues.arrived)
         return _ProactiveInput(history, block, turns, scheduled, outreach, earlier, cues=cues, flow=flow,
-                               habit_scene=discovery.match(active, turns_for_meal, now.timestamp()),
+                               habit_scene=discovery.match(active, turns_for_meal, epoch(now)),
                                rhythm_prompt=hint, evidence=evidence, conversation=cid,
                                repeated_status=self._recent_proactive_status(umo, cid, voice_history, now),
                                paused_meals=paused, together=state.together, deferred_topics=deferred, wash_completed=completed,
@@ -4684,7 +4685,7 @@ class Runner:
             # Platform records can outlive a reset of the current conversation.
             since = self._platform_proactive_since(umo, cid, window=86400)
             turns.extend((body, stamp) for body, stamp in self._platform_peer_turns(umo, records)
-                         if stamp.timestamp() >= since)
+                         if epoch(stamp) >= since)
         turns.sort(key=lambda turn: turn[1] or datetime.min, reverse=True)
         return _SleepInput(history, block, tuple(turns))
 
@@ -4697,7 +4698,7 @@ class Runner:
             last_sent = max((row["at"] for row in quality.recent(
                 self.store.get(umo, "proactive_recent", []), now) if row["at"] >= since), default=0)
         latest = max((_as_float_safe(self.store.get(umo, "last_message_at")), *(
-            stamp.timestamp() for _, stamp in turns if stamp and since <= stamp.timestamp() <= now
+            epoch(stamp) for _, stamp in turns if stamp and since <= epoch(stamp) <= now
         )))
         return latest >= last_sent if since <= last_sent <= now and last_sent else None
 
@@ -4733,7 +4734,7 @@ class Runner:
                     return "", habit_reasons
         state = dialogue.state if isinstance(dialogue, _ProactiveInput) else None
         scene, appointments = (state.scene, state.appointments) if state else (snapshot[0], snapshot[2])
-        now = datetime.now()
+        now = wall_time()
         if isinstance(dialogue, _ProactiveInput):
             local = local_now(time.time())
             kept = []
@@ -4800,23 +4801,23 @@ class Runner:
         polished, reasons = outreach_context.finish(polished, reasons, cues, turns, appointments, now)
         if polished and umo and isinstance(dialogue, _ProactiveInput) and not getattr(dialogue, "meal", None):
             blocked = rhythm.check(polished, self.store.get(umo, "rhythm") or {},
-                                   dialogue.conversation, now.timestamp(), self._learn_enabled(umo))
+                                   dialogue.conversation, epoch(now), self._learn_enabled(umo))
             if blocked:
                 return "", reasons | {blocked}
             if self._learn_enabled(umo) and discovery.blocked(
-                    self.store.get(umo, "rhythm") or {}, polished, dialogue.habit_scene, now.timestamp()):
+                    self.store.get(umo, "rhythm") or {}, polished, dialogue.habit_scene, epoch(now)):
                 return "", reasons | {"disliked_gesture"}
         return polished, reasons
 
     @staticmethod
     def _ground_appointment_reply(item, shot, text, now):
         label = item["label"]
-        target = datetime.fromtimestamp(item["at"])
+        target = wall_time(item["at"])
         when = target.strftime("%H:%M")
         clock = find_appointment_clock(text)
         same_clock = not clock or resolve_appointment_clock(
             clock, target - timedelta(minutes=1), 24
-        ) == target.timestamp()
+        ) == epoch(target)
         first = re.split(r"[。！？!?\n]", text, maxsplit=1)[0]
         meal = appointment_meal(item)
         matches = (suitable_habit_reply(text, meal[1], exact=True) if meal else label in first)
@@ -4864,7 +4865,7 @@ class Runner:
                         if not features["morning"]:
                             previous = self.store.get(umo, "last_proactive_delivery")
                             features["morning"] = outreach_context.cues(
-                                (), datetime.fromtimestamp(sent_at), previous, cid, False
+                                (), wall_time(sent_at), previous, cid, False
                             ).morning
                         self.store.set(umo, "last_proactive_delivery", {
                             "cid": cid, "at": sent_at, "status_question": quality.asks_generic_status(sent_text),
@@ -5034,7 +5035,7 @@ class Runner:
                     review_route = "topic"
                     result["reason"] = "event_followup_wait"
                     return result
-                dialogue = await self._proactive_input(umo, cid, datetime.now(), scheduled=True)
+                dialogue = await self._proactive_input(umo, cid, wall_time(), scheduled=True)
                 if meal:
                     dialogue = replace(dialogue, outreach="meal_habit", meal=meal)
                 review_route = dialogue.outreach
@@ -5080,7 +5081,7 @@ class Runner:
             if shot and (text or draft_reason):
                 item = self._appointment_item_for(umo, appt_at, appt_id) or {}
                 if item.get("label") and item.get("at"):
-                    checked = self._ground_appointment_reply(item, shot, text, datetime.now())
+                    checked = self._ground_appointment_reply(item, shot, text, wall_time())
                     if checked != text:
                         self._note_proactive("appointment_corrected")
                         text = checked
@@ -5124,12 +5125,12 @@ class Runner:
                     result["reason"] = "habit_not_grounded"
                     self._note_proactive("habit_not_grounded")
                     return result
-                if quality.contradictory_clock(text, datetime.now()):
+                if quality.contradictory_clock(text, wall_time()):
                     result["reason"] = "clock_conflict"
                     self._note_proactive("clock_conflict")
                     return result
             elif reminding:
-                now = datetime.now()
+                now = wall_time()
                 wake_plan = morning_evidence(dialogue.user_turns, snapshot[2], now)
                 text, scene_checks = quality.check_scene_facts(
                     text, snapshot[0], dialogue.user_turns, now=now, sleep_reminder=True,
@@ -5241,7 +5242,7 @@ class Runner:
         history = []
         platform_block = ""
         if ordinary:
-            now = datetime.now()
+            now = wall_time()
             if not isinstance(dialogue, _ProactiveInput):
                 cid = cid or await self._conversation_id(umo)
                 dialogue = await self._proactive_input(umo, cid, now, dialogue=dialogue)
@@ -5294,9 +5295,9 @@ class Runner:
         elif reminder:
             if "{{event_hint}}" not in template:
                 prompt += "\n" + hint
-            wake_plan = morning_evidence(dialogue.user_turns, self._appointments(umo), datetime.now())
+            wake_plan = morning_evidence(dialogue.user_turns, self._appointments(umo), wall_time())
             prompt += "\n早起安排核对：" + wake_plan.prompt_note()
-            if outreach_context.wants_comfort(dialogue.user_turns, datetime.now()):
+            if outreach_context.wants_comfort(dialogue.user_turns, wall_time()):
                 prompt += "\n他刚才想要安慰或拥抱，延续这份亲近，把休息说成温柔的邀请。别用报时开头或命令躺下，不追问原因，不假定人在身边。"
             prompt += "\n没说在硬撑就别给他下判断，不连着发号施令。轻声提醒休息。旧的洗澡、吃饭场景只作回顾，用户喝了水、擦了头发或在看手机须有当前依据。"
         else:
@@ -5309,7 +5310,7 @@ class Runner:
                        "分工、开吃、吃完和菜已做好是不同的信息。已确认吃完的这顿，不再追问。"
                        "想做的事可以直接提议。聊天间隔只用于排程；别用它推断对方在忙、离开或忘了你。")
             last_turn = max((_as_float_safe(self.store.get(umo, "last_message_at")), *(
-                stamp.timestamp() for _, stamp in dialogue.user_turns if stamp)))
+                epoch(stamp) for _, stamp in dialogue.user_turns if stamp)))
             idle = f"{max(0, int((local.timestamp() - last_turn) / 60))} 分钟" if last_turn else "未知"
             prompt += f"\n香港时间 {time_text(local)}。距用户上一轮 {idle}。超过半小时的事只可回顾。"
             paused = [MEALS[key] for key in dialogue.paused_meals]
@@ -5470,8 +5471,11 @@ class Runner:
             if not match:
                 continue
             try:
-                return datetime(*(int(part or 0) for part in match.groups()))
-            except ValueError:
+                stamp = datetime(*(int(part or 0) for part in match.groups()))
+                if text[match.end():].lstrip().startswith("(UTC)"):
+                    return wall_time(stamp.replace(tzinfo=timezone.utc).timestamp())
+                return stamp
+            except (ValueError, OverflowError, OSError):
                 continue
         return None
 
@@ -5607,7 +5611,7 @@ class Runner:
 
         known = [stamp for stamp in times if stamp is not None]
         if known:
-            cutoff = datetime.now() - timedelta(hours=int(settings["window_hours"]))
+            cutoff = wall_time() - timedelta(hours=int(settings["window_hours"]))
             index = total
             for i in range(total - 1, -1, -1):
                 stamp = times[i]
@@ -6000,7 +6004,7 @@ class Runner:
             body = self._record_text(record)[:200].split("<system_reminder>", 1)[0].strip()
             if body:
                 stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
-                yield body, datetime.fromtimestamp(stamp.timestamp())
+                yield body, wall_time(epoch(stamp))
 
     @staticmethod
     def _plain_content(content) -> str:
@@ -6314,7 +6318,7 @@ class Runner:
             # AstrBot 4.30's manager.append_message is user-only. Use a revision-bound
             # writer with the assistant role and the already selected conversation.
             if sent_at is not None:
-                sent = datetime.fromtimestamp(sent_at).isoformat(sep=" ", timespec="seconds")
+                sent = wall_time(sent_at).isoformat(sep=" ", timespec="seconds")
                 text += f"\n<system_reminder>Current datetime: {sent}</system_reminder>"
             if callable(getattr(type(cm), "create_event_writer", None)):
                 writer = await cm.create_event_writer(conversation_id=conv_id, unified_msg_origin=umo)

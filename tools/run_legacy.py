@@ -13,6 +13,8 @@ def main():
     root = Path(__file__).resolve().parents[1]
     directory = root / "legacy_tests"
     env = {**os.environ, "MINICHAT_REPO": str(root), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    if os.name == "posix":
+        env["TZ"] = "Asia/Hong_Kong"  # Wall-clock literals in historical samples.
     command = [sys.executable, "-m", "pytest", str(directory), "-c", str(directory / "pytest.ini"),
                "-q", "--tb=short"]
     if args.junitxml:

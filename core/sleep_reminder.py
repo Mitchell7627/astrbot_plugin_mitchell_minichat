@@ -17,6 +17,7 @@ import random
 import time
 from datetime import datetime
 
+from .wall_time import epoch, wall_time
 from . import text_rules as rules
 from . import utterance
 
@@ -151,7 +152,7 @@ def _minutes_of_day(dt: datetime) -> int:
 
 def in_remind_window(start_spec: str, end_spec: str, now: datetime | None = None) -> bool:
     """判断当前是否落在提醒窗口内（支持跨天）。"""
-    now = now or datetime.now()
+    now = now or wall_time()
     start = _parse_hhmm(start_spec)
     end = _parse_hhmm(end_spec)
     if start is None or end is None:
@@ -169,17 +170,17 @@ def in_remind_window(start_spec: str, end_spec: str, now: datetime | None = None
 
 def wake_at_timestamp(wake_spec: str, now: datetime | None = None) -> float | None:
     """把「起床时间」转成下一个时间戳。若当前已过 wake_time，取明天的同一时刻。"""
-    now = now or datetime.now()
+    now = now or wall_time()
     parsed = _parse_hhmm(wake_spec)
     if parsed is None:
         return None
     h, m = parsed
     target = now.replace(hour=h, minute=m, second=0, microsecond=0)
-    if target.timestamp() <= now.timestamp():
+    if epoch(target) <= epoch(now):
         # 已过今天的起床点，取明天
         from datetime import timedelta
         target = target + timedelta(days=1)
-    return target.timestamp()
+    return epoch(target)
 
 
 def window_position(start_spec: str, end_spec: str, now: datetime | None = None) -> dict | None:
@@ -191,7 +192,7 @@ def window_position(start_spec: str, end_spec: str, now: datetime | None = None)
     - span：整个窗口的分钟数
     窗口配置非法（解析失败或首尾相同）时返回 None。
     """
-    now = now or datetime.now()
+    now = now or wall_time()
     start = _parse_hhmm(start_spec)
     end = _parse_hhmm(end_spec)
     if start is None or end is None:
@@ -215,16 +216,16 @@ def current_window_start_ts(start_spec: str, end_spec: str, now: datetime | None
 
     用来判断某次提醒是不是发生在同一个窗口里，从而实现「一个窗口只催一次」。
     """
-    now = now or datetime.now()
+    now = now or wall_time()
     pos = window_position(start_spec, end_spec, now)
     if not pos:
         return None
     from datetime import timedelta
     if pos["inside"]:
         elapsed = max(0, int(pos["span"] - pos["minutes_left"]))
-        return (now - timedelta(minutes=elapsed)).timestamp()
+        return epoch(now - timedelta(minutes=elapsed))
     # 窗口外：下一次窗口开始减去一天 = 刚刚过去的那个窗口开始
-    return (now + timedelta(minutes=int(pos["minutes_to_start"])) - timedelta(days=1)).timestamp()
+    return epoch(now + timedelta(minutes=int(pos["minutes_to_start"])) - timedelta(days=1))
 
 
 def pick_weighted_offset(
@@ -385,7 +386,7 @@ def match_wait(text: str, keywords, **kwargs) -> str | None:
 
 def build_reminder_hint(state: dict, now: datetime | None = None) -> str:
     """生成「该睡了」提醒时的 event_hint，让她的语气贴合场景。"""
-    now = now or datetime.now()
+    now = now or wall_time()
     hhmm = now.strftime("%H:%M")
     kw = str((state or {}).get("keyword") or "").strip()
     if kw and kw != "自动提醒":

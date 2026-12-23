@@ -2,6 +2,7 @@ import copy
 import json
 import random
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,23 +74,10 @@ async def cleanup_plugin(plugin):
 
 @pytest.fixture
 def clock(monkeypatch):
-    import time
-    from astrbot_plugin_mitchell_minichat.core import (
-        runner,
-        appointment,
-        sleep_reminder,
-    )
+    from astrbot_plugin_mitchell_minichat.core import runner
 
     state = SimpleNamespace(now=datetime(2026, 11, 2, 10).timestamp())
-
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return cls.fromtimestamp(state.now, tz)
-
     monkeypatch.setattr(time, "time", lambda: state.now)
-    for module in (runner, appointment, sleep_reminder):
-        monkeypatch.setattr(module, "datetime", Clock)
     rng = random.Random(42)
     monkeypatch.setattr(
         runner,
@@ -99,3 +87,22 @@ def clock(monkeypatch):
         ).sample_interval_seconds(*a, **kw, rng=rng),
     )
     return state
+
+
+@pytest.fixture(scope="session", autouse=True)
+def fixture_timezone():
+    """Historical samples use naive civil times for Hong Kong.
+
+    This affects only the test process. The portability tests deliberately
+    run under other host zones and compare against explicit UTC instants.
+    """
+    if not hasattr(time, "tzset"):
+        yield
+        return
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("TZ", "Asia/Hong_Kong")
+            time.tzset()
+            yield
+    finally:
+        time.tzset()

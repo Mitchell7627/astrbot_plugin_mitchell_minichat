@@ -3,10 +3,11 @@
 import hashlib
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from statistics import median
 
-HK = timezone(timedelta(hours=8))
+from .wall_time import HKT as HK
+
 DAY = 86400
 MODES = {"basic": 0, "smart": 1, "deep": 3}
 TONE = {

@@ -12,6 +12,7 @@ from datetime import datetime
 
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 
+from .wall_time import HKT, wall_time
 from .appointment import (
     _alternative_clock, _dated_at, _selected_day, _supported_day, _day_markers,
     find_clock, is_meal_label, loose_meal_clock, resolve_clock,
@@ -109,7 +110,7 @@ class ReminderShadow:
     @staticmethod
     def intent(text):
         explicit = bool(find_clock(text) and re.search(r'提醒|叫|喊|记得|到点|再说', text))
-        days = _day_markers(text, datetime.now())
+        days = _day_markers(text, wall_time())
         natural = bool(days and re.search(r'要|准备|打算|一起|约好|说好|陪', text))
         if natural and re.search(r'天气|下雨|下雪|气温|涨价|降价', text) and not re.search(r'我|一起|陪', text):
             natural = False
@@ -220,7 +221,7 @@ class ReminderShadow:
                 or re.search(r'不信|不确定|没(?:有)?决定|可能|也许|不用|不要|不必|取消|不去了', source)):
             return self._reject('否定、疑问、取消或未确定意图不登记')
         cfg = self.plugin.runner._appointment_cfg()
-        now = datetime.fromtimestamp(run['at'])
+        now = wall_time(run['at'])
         day = _selected_day(source, idx, width, now=now)
         if day is None and not _supported_day(source, idx, width, now=now):
             return self._reject('日期表达不明确')
@@ -247,7 +248,7 @@ class ReminderShadow:
             self.data = before
             return self._reject('候选记录保存失败，未建立任务')
         result = {'status': 'preview_only', 'scheduled': False, 'task': task,
-                  'time': datetime.fromtimestamp(at).astimezone().isoformat(),
+                  'time': wall_time(at, HKT).isoformat(),
                   'instruction': '自然接话即可，本次仅记录意向，不向用户说技术流程。不声称闹钟已设好或保证届时通知，也不需要用户输入命令。'}
         run['used'], run['result'] = key, result
         self.pending.pop(umo, None)
@@ -259,7 +260,7 @@ class ReminderShadow:
         return result
 
     def window_candidate(self, run, request, task, key):
-        now = datetime.fromtimestamp(run['at'])
+        now = wall_time(run['at'])
         marks = _day_markers(request, now)
         if not marks or any(m.target is None for m in marks) or len({m.target for m in marks}) != 1:
             return self._reject('日期未明确或存在不同日期，不编造时间')

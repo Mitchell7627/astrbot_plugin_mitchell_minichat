@@ -4,6 +4,7 @@ import json
 import re
 from datetime import datetime, timezone
 
+from .wall_time import epoch
 from . import companion as cp
 
 # Only rebuild fragments from a small grammar. Never redact a whole transcript by
@@ -499,7 +500,7 @@ def match(event, turns, now):
         and event.get("started_at", now) <= now < event.get("expires_at", 0)
     )
     for text, stamp in turns:
-        at = stamp.timestamp() if isinstance(stamp, datetime) else stamp
+        at = epoch(stamp) if isinstance(stamp, datetime) else stamp
         if not isinstance(at, (int, float)) or not 0 <= now - at <= 600:
             continue
         if active and at < event.get("started_at", 0):

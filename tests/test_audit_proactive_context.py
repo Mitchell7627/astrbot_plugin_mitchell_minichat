@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from astrbot_plugin_mitchell_minichat.core import panel_api, runner as runner_module
+from astrbot_plugin_mitchell_minichat.core import panel_api
 from astrbot_plugin_mitchell_minichat.core import proactive_quality as quality
 from astrbot_plugin_mitchell_minichat.core.proactive_quality import duplicate, fingerprint, polish_reply, topics
 
@@ -330,7 +330,6 @@ async def test_affection_uses_complete_dialogue_persona_and_normal_segmentation(
 async def test_self_skip_or_answered_echo_never_sends_or_updates_history(plugin, umo, clock, monkeypatch, draft, reason):
     r = plugin.runner
     r.started = True
-    monkeypatch.setattr(panel_api, "datetime", runner_module.datetime)
     now = datetime.fromtimestamp(clock.now)
     conversations = manager(plugin, ["current"], {"current": [
         dated("user", "抱抱呀", now - timedelta(minutes=1)), dated("assistant", "那就抱着吧", now),

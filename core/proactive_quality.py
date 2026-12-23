@@ -4,8 +4,9 @@ import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 
+from .wall_time import epoch, wall_time
 from .appointment import _day_markers, find_clock, resolve_clock
 from .splitter import split_text
 from . import text_rules as rules
@@ -202,11 +203,11 @@ def _matched_plan(sentence, user_turns, appointments, now, anchor=""):
             at = item.get("at")
             if not isinstance(at, (float, int)) or item.get("stage") == "done":
                 continue
-            target = datetime.fromtimestamp(at)
+            target = wall_time(at)
             if (not any(name in str(item.get("label") or "") for name in names)
                     or target < now or dates and target.date() not in dates):
                 continue
-            if not clock or resolve_clock(clock, target - timedelta(minutes=1), 24) == target.timestamp():
+            if not clock or resolve_clock(clock, target - timedelta(minutes=1), 24) == epoch(target):
                 return True
     for turn, stamp in user_turns:
         turn = _QUOTED.sub(" ", turn)
@@ -310,7 +311,7 @@ def _unconfirmed_dessert(content, evidence):
 
 def has_topic(scene, user_turns, appointments, now):
     if scene[0] == "away" or scene[1] or any(
-        item.get("at", 0) > now.timestamp() and item.get("stage") != "done" for item in appointments
+        item.get("at", 0) > epoch(now) and item.get("stage") != "done" for item in appointments
     ):
         return True
     for body, _ in user_turns:
@@ -847,7 +848,7 @@ def scene_facts(user_turns, now):
 
 def check_scene_facts(text, scene, user_turns, *, meal=None, facts=None, now=None, sleep_reminder=False):
     """Check concrete current premises at clause boundaries, keeping independent wording."""
-    now = now or datetime.now()
+    now = now or wall_time()
     turns = tuple(user_turns)
     facts = facts or scene_facts(turns, now)
     meal = meal or MealContext()
@@ -919,7 +920,7 @@ def check_scene_facts(text, scene, user_turns, *, meal=None, facts=None, now=Non
 
 def polish_reply(text, scene, user_turns=(), appointments=(), *, now=None, bot_nicknames=()):
     """Filter clear contradictions and repeated actions before QQ segmentation."""
-    now = now or datetime.now()
+    now = now or wall_time()
     sentences = split_text(text, pattern=r"[。！？!?；;\r\n]+", min_length=0,
                            balanced=False, max_segments=len(text) + 1, trim=False)
     visible = [_QUOTED.sub(" ", sentence) for sentence in sentences]
@@ -1215,7 +1216,7 @@ def _meal_supported(turns, appointments, now):
         if _MEAL_INVITE.search(visible) and not re.search(r"想吃|不想|还没决定|打算", visible):
             return True
     return any(_MEAL.search(item.get("label", "")) and item.get("stage") != "done"
-               and item.get("at", 0) >= now.timestamp() - 60 for item in appointments)
+               and item.get("at", 0) >= epoch(now) - 60 for item in appointments)
 
 
 def _confirmed_countdown(m, meal, turns, appointments, now):
@@ -1236,20 +1237,20 @@ def _confirmed_countdown(m, meal, turns, appointments, now):
             return False
         if relative and stamp:
             minutes = _minutes(relative["n"])
-            at = stamp.timestamp() + minutes * 60 if minutes is not None else None
+            at = epoch(stamp) + minutes * 60 if minutes is not None else None
         else:
             at = resolve_clock(clock, now, 1) if clock else None
         return _matches_countdown(at, m, now)  # A newer explicit time overrides an old one.
     active = [item for item in appointments if item.get("stage") != "done"
               and (not meal or _MEAL.search(item.get("label", "")))
-              and now.timestamp() - 60 <= item.get("at", 0) <= now.timestamp() + 3600]
+              and epoch(now) - 60 <= item.get("at", 0) <= epoch(now) + 3600]
     return len(active) == 1 and _matches_countdown(active[0]["at"], m, now)
 
 
 def _matches_countdown(at, match, now):
     if at is None:
         return False
-    remaining = (at - now.timestamp()) / 60
+    remaining = (at - epoch(now)) / 60
     if remaining < 0:
         return False
     value = _minutes(match["n"]) if match else None
@@ -1406,7 +1407,7 @@ _HAIR_DONE = re.compile(r"(?:头发|发梢).{0,4}(?:干了|不湿|干透)|(?:吹
 
 def _hair_current(turns, now):
     for text, at in turns:
-        if not at or not 0 <= now.timestamp() - at.timestamp() <= 1800:
+        if not at or not 0 <= epoch(now) - epoch(at) <= 1800:
             continue
         for fragment in reversed(re.split(r"[\n，。！!?？]", _QUOTED.sub(" ", text))):
             if _IMAGINED.search(fragment) or not _user_is_speaking_fact(fragment):

@@ -8,16 +8,15 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import text_rules as rules
+from .wall_time import HKT, epoch
 from .appointment import _day_markers, _selected_day, find_clock, is_meal_label, loose_meal_clock
 from .persistence import atomic_write_json
 from .proactive_style import preferred_address
 
-
-HKT = timezone(timedelta(hours=8), "HKT")
 MEALS = {"breakfast": "早餐", "lunch": "午餐", "dinner": "晚餐"}
 _BANDS = ((300, 660), (660, 960), (960, 1380))
 _NAMES = re.compile(r"早饭|早餐|午饭|午餐|中饭|晚饭|晚餐")
@@ -240,7 +239,7 @@ class Habits:
         for text, stamp in sorted(turns, key=lambda v: v[1]):
             if not cutoff <= stamp.date().isoformat() <= today or stamp > now:
                 continue
-            at = stamp.timestamp()
+            at = epoch(stamp)
             if (address := preferred_address(text)) and at >= row.get("address", {}).get("at", 0):
                 row["address"] = {"value": address, "at": at}
             for meal, action, value in _observations(text, stamp):
@@ -355,7 +354,7 @@ class Habits:
         for offset in (0, 1):
             for meal in MEALS:
                 slot = self.slot(umo, meal, now.date() + timedelta(days=offset), now, appointments)
-                if slot and now.timestamp() < slot.closes:
+                if slot and epoch(now) < slot.closes:
                     yield slot
 
     def claim(self, umo, slot):

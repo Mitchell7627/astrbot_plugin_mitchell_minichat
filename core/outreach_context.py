@@ -2,8 +2,9 @@
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 
+from .wall_time import epoch, wall_time
 from . import proactive_quality as q
 from . import outreach_flow
 
@@ -193,14 +194,14 @@ def cues(turns, now, previous, cid, replied):
         or not isinstance(previous, dict)
         or previous.get("cid") != cid
         or not isinstance(previous.get("at"), (int, float))
-        or not 0 <= now.timestamp() - previous["at"] < 8 * 3600
+        or not 0 <= epoch(now) - previous["at"] < 8 * 3600
     ):
         previous = {}
     return Cues(
         comfort,
         bool(previous.get("address_opening")),
         replied is False and bool(previous.get("question")),
-        bool(previous.get("morning")) and datetime.fromtimestamp(previous["at"]).date() == now.date(),
+        bool(previous.get("morning")) and wall_time(previous["at"]).date() == now.date(),
         closed, arrived, frozenset(yesterday_items),
     )
 
@@ -249,9 +250,9 @@ def supported(claim, turns, appointments, now):
     for item in appointments:
         at = item.get("at")
         label = str(item.get("label", ""))
-        if not isinstance(at, (float, int)) or at <= now.timestamp() or item.get("stage") == "done":
+        if not isinstance(at, (float, int)) or at <= epoch(now) or item.get("stage") == "done":
             continue
-        target = datetime.fromtimestamp(at)
+        target = wall_time(at)
         dates = [m.target for m in q._day_markers(claim, now)]
         if obj not in label or action not in label or any(day != target.date() for day in dates):
             continue
