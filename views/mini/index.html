@@ -3,18 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>主动私聊 Mini</title>
-<script src="./theme.js?v=36"></script>
-<link rel="stylesheet" href="./styles.css?v=36">
+<title>主动私聊 MiniChat</title>
+<link rel="icon" type="image/png" href="./icon.png?v=0.4.0">
+<script src="./theme.js?v=0.4.0"></script>
+<link rel="stylesheet" href="./styles.css?v=0.4.0">
 </head>
 <body>
 <div class="app">
   <header class="topbar">
-    <div class="brand">
-      <span class="dot" id="status-dot"></span>
-      <strong>主动私聊 Mini</strong>
-      <span class="muted" id="status-text">连接中…</span>
-    </div>
+    <div class="brand"><strong id="page-title" aria-live="polite">首页</strong>
+      <span class="wordmark">MINICHAT</span></div>
+  <nav class="tabs" id="tabs" aria-label="主要功能">
+    <span class="lens" aria-hidden="true"></span>
+    <button class="tab active" aria-current="page" data-tab="overview" data-name="首页" aria-label="首页" title="首页"><svg viewBox="0 0 24 24" class="glyph" aria-hidden="true"><path d="M3 10 12 3l9 7v9a2 2 0 0 1-2 2h-4.5v-6.5h-5V21H5a2 2 0 0 1-2-2Z"/></svg></button>
+    <button class="tab" data-tab="tasks" data-name="安排" aria-label="聊天安排" title="聊天安排"><svg viewBox="0 0 24 24" class="glyph" aria-hidden="true"><path d="M7 3v4m10-4v4M3 10h18M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM7 14h2m3 0h1m3 0h1M7 17h2"/></svg></button>
+    <button class="tab" data-tab="review" data-name="自检" aria-label="发前自检" title="发前自检"><svg viewBox="0 0 24 24" class="glyph" aria-hidden="true"><path d="M21 11a9 8 0 0 1-9 8H9l-5 2 1.25-5A9 8 0 1 1 21 11ZM8.5 11.3l2.5 2.5 4.8-5"/></svg></button>
+    <button class="tab" data-tab="habits" data-name="习惯" aria-label="习惯与饭点" title="习惯与饭点"><svg viewBox="0 0 24 24" class="glyph" aria-hidden="true"><path d="M20.8 5.6a5.4 5.4 0 0 0-7.6 0L12 6.8l-1.2-1.2a5.4 5.4 0 0 0-7.6 7.6l8.8 8 8.8-8a5.4 5.4 0 0 0 0-7.6Z"/></svg></button>
+    <button class="tab" data-tab="config" data-name="设置" aria-label="更多设置" title="更多设置"><svg viewBox="0 0 24 24" class="glyph" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Zm7 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z"/></svg></button>
+  </nav>
     <div class="top-actions">
       <button id="theme" type="button" class="btn ghost" aria-label="夜间模式" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -22,19 +28,10 @@
           <g class="sun"><circle cx="12" cy="12" r="4.5"/><path d="M12 1v2M12 21v2M1 12h2M21 12h2M4 4l1.6 1.6M18.4 18.4L20 20M4 20l1.6-1.6M18.4 5.6L20 4"/></g>
         </svg>
       </button>
-      <button class="btn ghost sm" data-act="larger" aria-pressed="false">大字</button>
       <span class="mono muted" id="panel-url"></span>
-      <button class="btn ghost sm" data-act="refresh">刷新</button>
+      <button class="btn ghost sm" data-act="refresh" title="刷新" aria-label="刷新"><svg viewBox="0 0 24 24" class="glyph" aria-hidden="true"><path d="M20.6 10A8.7 8.7 0 1 0 20 16M21 4v6h-6"/></svg></button>
     </div>
   </header>
-
-  <nav class="tabs" id="tabs" aria-label="主要功能">
-    <button class="tab active" data-tab="overview">首页</button>
-    <button class="tab" data-tab="tasks">聊天安排</button>
-    <button class="tab" data-tab="review">发前自检</button>
-    <button class="tab" data-tab="prob">发送频率</button>
-    <button class="tab" data-tab="config">更多设置</button>
-  </nav>
 
   <main class="main">
     <section class="view" data-view="overview">
@@ -42,40 +39,86 @@
         <div class="card-head"><h3>会话</h3><span class="muted" id="ov-count"></span></div>
         <div class="row wrap gap8">
           <select class="input grow" id="ov-umo"></select>
-          <button class="btn ghost sm" data-act="refresh">刷新</button>
         </div>
       </div>
+      <div class="service"><span class="dot" id="status-dot"></span><span id="status-text">连接中…</span></div>
       <div id="today"></div>
-      <details class="card"><summary>查看运行统计</summary><div class="grid cards" id="ov-cards"></div></details>
+      <details class="card"><summary>运行统计与版本</summary><div class="grid cards" id="ov-cards"></div>
 <div class="muted" id="panel-build" style="padding:6px 14px 0;font-size:11px">有问题请到 GitHub 提 Issue</div>
 <a class="git-badge" id="ov-git" href="https://github.com/Mitchell7627/astrbot_plugin_mitchell_minichat" target="_blank" rel="noopener" title="前往 GitHub 仓库">
   <span class="git-name">Mitchell7627</span>
   <span class="git-link">github.com/Mitchell7627/astrbot_plugin_mitchell_minichat</span>
-</a>
+</a></details>
     </section>
 
     <section class="view hidden" data-view="tasks">
-      <div class="card">
-        <div class="card-head"><h3>聊天安排</h3><span class="muted" id="task-count"></span></div>
+      <div class="section-line"><strong id="task-count"></strong><button class="btn ghost sm" data-act="reload-plugin">重载插件</button></div>
+      <details class="card fold"><summary>添加会话</summary>
         <div class="row wrap gap8">
-          <input class="input grow" id="add-umo" placeholder="添加会话：name:FriendMessage:QQ号">
+          <input class="input grow" id="add-umo" aria-label="会话标识" placeholder="name:FriendMessage:QQ号">
           <button class="btn sm" data-act="add-session">添加</button>
-          <button class="btn sm ghost" data-act="reload-plugin">重载插件</button>
         </div>
-      </div>
+      </details>
       <div id="task-list" class="stack"></div>
-      <div class="row"><button class="btn sm ghost" data-act="review-open">查看主动消息发前自检</button></div>
+      <div class="row wrap gap8">
+        <button class="btn sm ghost" data-act="review-open">查看主动消息发前自检</button>
+        <button class="btn sm ghost" data-act="habits-open">设置相处与饭点</button>
+      </div>
     </section>
 
     <section class="view hidden" data-view="review">
-      <div class="card">
-        <div class="card-head"><h3>主动消息 · 发前自检</h3><button class="btn sm ghost" data-act="review-refresh">刷新</button></div>
-        <p class="note">最近 30 次普通主动尝试。查看她参考了什么、准备怎么接，以及程序核对和实际送达。独立面板设置登录密码后可查看更具体的一句说明。普通聊天、睡眠和约定提醒不列在这里。</p>
-      </div>
+      <div class="section-line"><strong>最近 30 次主动尝试</strong><button class="btn sm ghost" data-act="review-refresh">刷新</button></div>
+      <select id="review-umo" class="input" aria-label="自检会话"></select>
       <div class="stack" id="review-list" aria-live="polite"></div>
     </section>
 
-    <section class="view hidden" data-view="prob">
+    <section class="view hidden" data-view="habits">
+      <div class="section-line"><button class="btn ghost sm" data-act="rhythm-toggle">暂停学习</button>
+        <select class="input grow" id="habits-umo" aria-label="习惯会话"></select>
+        <button class="btn sm ghost" data-act="habits-refresh">刷新</button></div>
+      <div id="profile" class="stack hidden"></div>
+      <form id="habits-form" class="stack hidden">
+        <details class="card fold" id="meal-details"><summary>相处与三餐提醒 <small id="meal-dirty"></small></summary>
+        <div class="card">
+          <div class="card-head"><h3>相处偏好</h3></div>
+          <label><input type="checkbox" id="habits-style"> 主动开口时参考聊天习惯</label>
+          <p class="note" id="habits-style-info"></p>
+        </div>
+        <div class="grid cards" id="habits-meals"></div>
+        <div class="row wrap gap8">
+          <button type="submit" class="btn sm" id="habits-save">保存相处与饭点</button>
+          <span class="note">时段使用香港时间。开启某餐后才可能发送提醒。</span>
+        </div>
+        </details></form>
+    </section>
+
+    <section class="view hidden" data-view="config">
+      <div id="settings-index" class="stack">
+        <label class="search"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input type="search" id="settings-search" aria-label="搜索设置" placeholder="搜索设置" autocomplete="off"></label>
+        <div id="categories"></div>
+      </div>
+      <div class="subhead" hidden>
+        <button class="btn sm ghost" data-back type="button">‹ 设置</button>
+        <h2 id="sub-title" tabindex="-1"></h2>
+        <button class="btn sm ghost" id="discard" hidden>放弃改动</button>
+      </div>
+      <div id="reload-note" hidden>部分设置已保存，重载后生效 <button class="btn ghost sm" data-act="reload-plugin">立即重载</button></div>
+      <div id="prob" class="stack" data-page="prob" hidden>
+      <div class="card" id="prob-sched-card">
+        <div class="card-head">
+          <h3>排程</h3>
+          <span class="muted" id="preset-hint">选择聊天频率</span>
+        </div>
+        <div class="preset-row" id="preset-row">
+          <button class="btn sm ghost preset" data-preset="light" data-act="preset-apply">偶尔聊</button>
+          <button class="btn sm ghost preset" data-preset="medium" data-act="preset-apply">默认</button>
+          <button class="btn sm ghost preset" data-preset="slightly" data-act="preset-apply">稍微有点粘人</button>
+          <button class="btn sm ghost preset" data-preset="clingy" data-act="preset-apply">粘人</button>
+          <button class="btn sm ghost preset" data-preset="custom" data-act="preset-apply">自定义</button>
+        </div>
+        <div id="prob-sched" class="form-grid"></div>
+      </div>
       <div class="card">
         <div class="card-head"><h3>会话</h3><span class="muted" id="prob-hint"></span></div>
         <div class="row wrap gap8">
@@ -85,7 +128,7 @@
         </div>
       </div>
 
-      <div class="prob-top">
+      <details class="fold card" id="curves"><summary>概率曲线与权重</summary>
       <div class="card" id="prob-base-card">
         <div class="card-head"><h3>无事件时</h3><span class="muted" id="prob-base-meta"></span></div>
         <div class="note">从你最后一句话开始算，覆盖 最短–最长 分钟的整段区间；每根柱子 = 下一次触发落在这段时间里的概率。</div>
@@ -96,19 +139,14 @@
         <div class="stack gap8" id="stats-base"></div>
       </div>
 
-      <div class="card" id="prob-sched-card">
-        <div class="card-head">
-          <h3>排程</h3>
-          <span class="muted" id="preset-hint">决定左边柱形图的形状</span>
+      <div class="card" id="prob-event-card">
+        <div class="card-head"><h3>事件生效时</h3><span class="muted" id="prob-event-meta"></span></div>
+        <div class="note">横轴只到事件剩余有效期为止，比上图短；柱子越高表示越可能在那个时间段开口。</div>
+        <div class="chart-wrap">
+          <div class="chart" id="chart-event"></div>
+          <div class="axis" id="axis-event"></div>
         </div>
-        <div class="preset-row" id="preset-row">
-          <button class="btn sm ghost preset" data-preset="light" data-act="preset-apply">偶尔聊</button>
-          <button class="btn sm ghost preset" data-preset="medium" data-act="preset-apply">默认</button>
-          <button class="btn sm ghost preset" data-preset="slightly" data-act="preset-apply">稍微有点粘人</button>
-          <button class="btn sm ghost preset" data-preset="clingy" data-act="preset-apply">粘人</button>
-          <button class="btn sm ghost preset" data-preset="custom" data-act="preset-apply">自定义</button>
-        </div>
-        <div id="prob-sched" class="form-grid"></div>
+        <div class="stack gap8" id="stats-event"></div>
       </div>
 
       <div class="card" id="prob-weights-card">
@@ -121,25 +159,11 @@
         </div>
         <div id="prob-weights" class="form-grid"></div>
       </div>
-      </div>
-
-      <div class="prob-group-title">全局事件设置</div>
-
-      <div class="prob-mid">
-      <div class="card" id="prob-event-card">
-        <div class="card-head"><h3>事件生效时</h3><span class="muted" id="prob-event-meta"></span></div>
-        <div class="note">横轴只到事件剩余有效期为止，比上图短；柱子越高表示越可能在那个时间段开口。</div>
-        <div class="chart-wrap">
-          <div class="chart" id="chart-event"></div>
-          <div class="axis" id="axis-event"></div>
-        </div>
-        <div class="stack gap8" id="stats-event"></div>
-      </div>
-
+      </details></div>
+      <div id="presence" class="stack" data-page="presence" hidden>
       <div class="card" id="prob-away-card">
         <div class="card-head"><h3>在场状态</h3><span class="muted">关键词一般留空，交给模型判断</span></div>
         <div id="prob-away" class="form-grid"></div>
-      </div>
       </div>
 
       <div class="card">
@@ -147,7 +171,8 @@
         <div id="prob-returnsoon" class="form-grid"></div>
       </div>
 
-      <div class="card">
+      </div>
+      <div class="card" data-page="rules" hidden>
         <div class="card-head"><h3>事件规则</h3><span class="muted" id="rules-source"></span></div>
         <div class="rules" id="rules-list"></div>
         <div class="row gap8" style="margin-top:12px">
@@ -155,13 +180,13 @@
         </div>
       </div>
 
-      <div class="prob-group-title">睡觉与提醒设置</div>
+      <div class="stack" data-page="sleep" hidden>
 
       <div class="card">
         <div class="card-head">
           <h3>睡眠提醒</h3>
           <div class="row gap8" style="align-items:center">
-            <span class="muted">拖右边的滑块，左边两张图跟着变（不保存）</span>
+            <span class="muted">调整滑块即可预览，保存后生效</span>
             <span class="badge warn hidden" id="sleep-preview-badge">预览中 · 未保存</span>
             <button class="btn sm ghost hidden" id="sleep-preview-reset" data-act="preview-reset">还原</button>
           </div>
@@ -209,16 +234,16 @@
         <div class="card-head"><h3>作息与词表</h3><span class="muted">起床 / 夜晚起点 / 静音时长 / 睡句话术</span></div>
         <div id="prob-sleep" class="form-grid"></div>
       </div>
-    </section>
-
-    <section class="view hidden" data-view="config">
+      </div>
       <div id="config-root" class="stack"></div>
-      <div class="savebar">
-        <span class="muted" id="save-hint"></span>
-        <div class="row gap8">
-          <button class="btn ghost sm" data-act="config-reload">放弃改动</button>
-          <button class="btn sm" data-act="config-save">保存</button>
-          <button class="btn sm" data-act="config-save-reload">保存并重载</button>
+      <div class="savebar" role="group" aria-label="设置保存选项">
+        <button type="button" class="btn sm" data-act="config-save">保存</button>
+        <button type="button" class="btn sm" id="save-more" aria-expanded="false" aria-controls="save-actions" aria-label="更多保存操作">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div id="save-actions" hidden>
+          <button type="button" class="btn ghost sm" data-act="config-save-reload">保存并重载</button>
+          <button type="button" class="btn ghost sm" data-act="config-reload">放弃改动</button>
         </div>
       </div>
     </section>
@@ -239,11 +264,10 @@
 
 
 
-<div class="fab hidden" id="prob-fab" data-act="prob-save-all" title="保存本页所有改动">
+<button type="button" class="fab hidden" id="prob-fab" data-act="prob-save-all" aria-label="保存频率设置">
   <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M17 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7l-4-4Zm-5 16a3 3 0 0 1-3-3 3 3 0 0 1 3-3 3 3 0 0 1 3 3 3 3 0 0 1-3 3Zm3-9H7V5h8v5Z"/></svg>
-  <span class="fab-label">保存</span>
-</div>
-<script src="./lib.js?v=0.2.13"></script>
-<script src="./app.js?v=0.3.22"></script>
+</button>
+<script src="./lib.js?v=0.4.0"></script>
+<script src="./app.js?v=0.4.0"></script>
 </body>
 </html>

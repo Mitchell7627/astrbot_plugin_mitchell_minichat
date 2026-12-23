@@ -307,6 +307,27 @@ def _recent_user(turns, now):
             yield q._QUOTED.sub("", body).strip()
 
 
+def wants_comfort(turns, now):
+    for body in _recent_user(turns, now):
+        if _RECOVERED.search(body) or re.search("不想抱|不要抱|别抱|不用安慰", body):
+            return False
+        if not _LOOK_BACK.search(body) and re.search("抱抱|想抱|呜呜|好难过|有点委屈", body):
+            return True
+    return False
+
+
+def soften_sleep(text, turns, now):
+    """Keep the actual reminder while dropping an unsupported diagnosis."""
+    if any(re.search(r"(?:我|哥哥)?(?:还在|在|一直|快|有点)(?:硬撑|撑不住)", body)
+           and not re.search(r"没有|不是|没在|你在|如果|假如", body) for body in _recent_user(turns, now)):
+        return text
+    cleaned = re.sub(
+        r"(^|[，,。！!\n])\s*(?:(?:你|哥哥|姐姐)[，, ]*)?(?:别|不要)(?:再|一直)?硬撑(?:着)?[呀啊啦了喵哦]*"
+        r"(?=[，,。！!\n]|$)[，,。！!]*", r"\1", text,
+    ).strip(" ，,\n")
+    return cleaned if re.search(r"睡|休息|歇|躺|晚安|被窝|闭眼", cleaned) else text
+
+
 def finish(text, reasons, cues, turns, appointments, now):
     """Recheck surviving sentences, including tails whose premise was deleted upstream."""
     kept = []

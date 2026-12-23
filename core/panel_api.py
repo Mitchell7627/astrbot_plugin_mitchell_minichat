@@ -20,15 +20,15 @@ from pathlib import Path
 from astrbot.api import logger
 
 from .probability import dual_forecast
-from .reply_guard import inspect_text
-from .proactive_review import read_draft
+from .reply_guard import inspect_proactive_text, inspect_text
+from .sleep_reminder import DEFAULT_REMINDER_HINT
 from .persistence import atomic_write_json
 
 TAG = "[Minichat]"
 PLUGIN_NAME = "astrbot_plugin_mitchell_minichat"
 API_PREFIX = f"/{PLUGIN_NAME}/page"
 # 这些 GET 接口需要读 query（其余 GET 一律 fn()）
-_QUERY_METHODS = {"probability", "decisions", "proactive-review"}
+_QUERY_METHODS = {"probability", "decisions", "proactive-review", "habits"}
 MAX_RULES_BYTES = 256 * 1024
 
 # 与 _conf_schema.json 的 slider 范围保持一致。
@@ -374,8 +374,6 @@ class PanelService:
                         "wake_at": ss.get("wake_at"),
                         "remind_at": ss.get("remind_at"),
                         "explicit_clock": bool(ss.get("explicit_clock")),
-                        "remind_local": datetime.fromtimestamp(ss["remind_at"]).strftime("%Y-%m-%d %H:%M")
-                        if ss.get("explicit_clock") and ss.get("remind_at") else None,
                         "last_reminded_at": ss.get("last_reminded_at"),
                         "last_reminded_window": ss.get("last_reminded_window"),
                     }
@@ -476,6 +474,38 @@ class PanelService:
     def proactive_review(self, query: dict | None = None) -> dict:
         log = getattr(self.runner, "proactive_review", None)
         return {"items": log.recent() if log else []}
+
+    def habits(self, query: dict) -> dict:
+        umo = query.get("umo")
+        if not isinstance(umo, str) or umo not in self.sessions():
+            raise PanelError("E_NOT_FOUND", "请先选择一个已配置的会话")
+        if self.runner is None:
+            raise PanelError("E_PLUGIN_OFF", "运行器未初始化")
+        return self.runner.habit_view(umo)
+
+    async def habits_save(self, payload: dict) -> dict:
+        from .habits import local_now
+
+        if payload.keys() - {"umo", "patch"}:
+            raise PanelError("E_BAD_REQUEST", "相处与饭点设置格式不合法")
+        async with self._config_lock:
+            umo = payload.get("umo")
+            if not isinstance(umo, str) or umo not in self.sessions():
+                raise PanelError("E_NOT_FOUND", "请先选择一个已配置的会话")
+            if self.runner is None:
+                raise PanelError("E_PLUGIN_OFF", "运行器未初始化")
+            try:
+                patch = payload.get("patch")
+                if isinstance(patch, dict) and set(patch) == {"profile"}:
+                    self.runner.edit_profile(umo, patch["profile"])
+                    return self.runner.habit_view(umo)
+                self.runner.habits.save_settings(umo, patch, local_now(time.time()))
+            except ValueError as exc:
+                raise PanelError("E_BAD_REQUEST", str(exc)) from exc
+            except OSError as exc:
+                raise PanelError("E_CONFIG_SAVE", "相处与饭点设置未保存") from exc
+            self.runner.refresh_habit_schedule(umo)
+            return self.runner.habit_view(umo)
 
     def decisions(self, query: dict | None = None) -> dict:
         """最近判定记录（只读，本地环形缓冲，不联网不花 token）。"""
@@ -681,8 +711,7 @@ class PanelService:
     async def _generated_proactive_text(self, runner, umo, cid, snapshot):
         dialogue = await runner._proactive_input(umo, cid, datetime.now())
         text = await runner._generate(umo, cid=cid, dialogue=dialogue)
-        text, _ = inspect_text(text or "")
-        authored_text, _ = read_draft(text)
+        authored_text, *_ = inspect_proactive_text(text or "")
         text, _ = runner.ground_proactive_reply(authored_text, snapshot, dialogue, umo=umo)
         return text, authored_text
 
@@ -705,6 +734,8 @@ class PanelService:
                 raise PanelError("E_UPSTREAM", f"生成失败: {e}")
 
         segments = runner.prepare_segments(text, proactive=True, authored_text=authored_text)
+        if runner.cfg.get("meow_bubbles"):
+            text = "\n".join(segments)
         return {
             "umo": umo,
             "text": text,
@@ -910,7 +941,7 @@ class PanelService:
         elif action == "mark_together":
             umo = self._validate_umo(umo)
             runner = self._require_runner()
-            runner._touch_together(umo, time.time(), "面板手动")
+            runner._touch_together(umo, time.time(), "面板手动", confirmed=True)
             self.store.pop(umo, "away")
             self.store.save()
         elif action == "mark_away":
@@ -1270,18 +1301,14 @@ class PanelService:
                     '「明天晚上才有课」→ {"event":"none","done":false}\n'
                     '「我妈去洗澡了」→ {"event":"none","done":false}\n'
                     '「会开完了」→ {"event":"meeting","done":true}\n'
-                    '「（上文在炒菜）做好咯」→ {"event":"cooking","done":false}\n'
+                    '「（上文在炒菜）做好咯」→ {"event":"cooking","done":true}\n'
                     '「开饭了，一起吃吧」→ {"event":"eating","done":false}\n'
                     '「饭好了，快来吃」→ {"event":"eating","done":false}\n'
                     '「出公园去玩」→ {"event":"none","done":false}\n'
                     '「要不找个时间出去走走」→ {"event":"none","done":false}\n\n'
                     '只输出 JSON，不要解释：{"event":"类别名或none","done":false}'
                 ),
-                "reminder_hint": (
-                    "现在 {{time}}，到了该提醒他睡觉的时间点。"
-                    "催他一句该睡了，语气要像在意的黏人，别冷冰冰地下命令；"
-                    "可以提一下时间晚了、明天还要早起之类的由头。"
-                ),
+                "reminder_hint": DEFAULT_REMINDER_HINT,
                 "appointment_hint": (
                     "现在 {{time}}，到 {{time_text}} 了。他之前说「{{raw}}」。"
                     "按这件事已经发生来接话——别问「{{label}}了吗」，"
@@ -1313,6 +1340,8 @@ class PanelPageApi:
         ("tasks", "tasks", "GET"),
         ("decisions", "decisions", "GET"),
         ("proactive-review", "proactive_review", "GET"),
+        ("habits", "habits", "GET"),
+        ("habits/save", "habits_save", "POST"),
         ("config", "config_get", "GET"),
         ("config/save", "config_save", "POST"),
         ("reload", "reload", "POST"),

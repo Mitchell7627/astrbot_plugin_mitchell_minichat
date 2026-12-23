@@ -87,12 +87,27 @@ DEFAULT_EVENTS = {
     ],
     "start": [
         "上班", "上课", "开会", "考试", "出门", "出发", "起飞", "开场",
-        "吃饭", "吃早饭", "吃午饭", "吃晚饭", "吃宵夜",
+        "吃饭", "吃早饭", "吃午饭", "吃中饭", "吃晚饭", "吃早餐", "吃午餐", "吃晚餐", "吃宵夜",
         # 「8 点约了人」「9:05 有个会」：说法很常见，但原先一个事件词都没有
         "约了", "约好", "约会", "碰面", "见面",
         "有个会", "有个局", "面试", "值班", "出差",
     ],
 }
+
+_MEAL_LABELS = frozenset({
+    "吃饭", "吃早饭", "吃午饭", "吃中饭", "吃晚饭", "吃早餐", "吃午餐", "吃晚餐",
+    "早饭", "早餐", "午饭", "午餐", "中饭", "晚饭", "晚餐", "开饭",
+})
+
+
+def is_meal_label(label):
+    return isinstance(label, str) and label in _MEAL_LABELS
+
+
+def loose_meal_clock(text, clock):
+    end = clock["idx"] + clock["length"]
+    return (text[clock["idx"]:end].rstrip().endswith("点")
+            and bool(re.match(r"\s*多(?!分)", text[end:])))
 
 # 「上到十二点」「忙到六点」：没有事件名词，但语义明确是「做到某个时刻」
 _UP_TO_RE = re.compile(r"(上到|干到|弄到|做到|忙到|开到|学到|熬到|加到)")
@@ -773,6 +788,8 @@ def _parse_one(text: str, now: datetime, cfg: dict, force: bool = False, candida
     suffix = text[_event_idx + _event_len:rules.clause_end(text, _event_idx + _event_len)].strip()
     if re.match(r'(?:不成了|办不成了|开不成了|行不通了)', suffix):
         return drop('N1', '安排未能成立，不建立约定')
+    if is_meal_label(label) and loose_meal_clock(text, clock):
+        return drop("M2", "饭点只明确到了时段")
     # 唤醒的裸十二小时钟点取接下来最近一次，不影响普通约定的保守规则。
     if kind == 'wake' and day is None and clock.get('period') is None and clock['h'] <= 12:
         choices = [now.replace(hour=h, minute=clock['m'], second=0, microsecond=0)
@@ -953,5 +970,3 @@ def build_hint(ap: dict, shot: str, now: datetime, template: str = "") -> str:
             raw=str(ap.get("raw") or ""),
             n=minutes_left,
         ) if "{" not in body else body
-
-

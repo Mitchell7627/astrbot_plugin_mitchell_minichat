@@ -28,6 +28,9 @@ STATE_SLEEPING = "sleeping"
 # 本轮窗口已经提醒过（不代表用户答应睡，只是打了标记，面板上能看出「今晚已提醒」）
 STATE_REMINDED = "reminded"
 
+_REMINDER_STYLE = "温柔提醒他现在可以休息了，用角色原来的口吻，只按当前时间和已确认的情况说话。"
+DEFAULT_REMINDER_HINT = "现在 {{time}}，到了该提醒他睡觉的时间点。" + _REMINDER_STYLE
+
 # 默认词表
 DEFAULT_SLEEP_KEYWORDS = ["睡了", "睡觉", "晚安", "要睡了", "去睡了", "睡觉了", "睡了哦"]
 DEFAULT_WAIT_KEYWORDS = [
@@ -389,11 +392,7 @@ def build_reminder_hint(state: dict, now: datetime | None = None) -> str:
         lead = f"现在 {hhmm}。他之前说过「{kw}」，现在是说好该提醒他的时间。"
     else:
         lead = f"现在 {hhmm}，到了该提醒他睡觉的时间点。"
-    return (
-        lead
-        + "催他一句该睡了，语气要像在意的黏人，别冷冰冰地下命令；"
-        "可以提一下时间晚了、明天还要早起之类的由头。"
-    )
+    return lead + _REMINDER_STYLE
 
 
 def next_remind_delay(lo_minutes: int, hi_minutes: int, rng=None) -> int:

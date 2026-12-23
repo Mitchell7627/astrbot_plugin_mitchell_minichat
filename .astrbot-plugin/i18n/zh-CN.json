@@ -1,11 +1,11 @@
 {
   "metadata": {
-    "display_name": "主动私聊Mini"
+    "display_name": "主动私聊 MiniChat"
   },
-  "pages": {
+  "views": {
     "mini": {
-      "title": "主动私聊Mini",
-      "description": "任务、概率与配置"
+      "title": "主动私聊 MiniChat",
+      "description": "查看聊天安排和发前自检，管理习惯、饭点与提醒。"
     }
   }
 }

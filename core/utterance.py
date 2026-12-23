@@ -179,7 +179,7 @@ def _suffixes(head: str, words) -> bool:
 
 
 def _together_pattern(nicknames: tuple[str, ...]) -> re.Pattern[str]:
-    """「陪妃爱洗澡」里的「陪+人」：认你/您、配置里的昵称，以及 2~3 字专名。"""
+    """「陪小夏洗澡」里的「陪+人」：认你/您、配置里的昵称，以及 2~3 字专名。"""
     alts = ["你", "您"]
     alts += [re.escape(n) for n in nicknames if n]
     alts.append(r"[\u4e00-\u9fa5]{2,3}")

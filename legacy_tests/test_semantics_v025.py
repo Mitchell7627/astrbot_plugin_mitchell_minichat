@@ -229,6 +229,7 @@ def load_main_class():
     event.AstrMessageEvent=object
     decorator=lambda *a,**k: lambda fn: fn
     event.filter=types.SimpleNamespace(event_message_type=decorator,after_message_sent=decorator,
+        on_llm_request=decorator,on_llm_response=decorator,
         EventMessageType=types.SimpleNamespace(PRIVATE_MESSAGE='private'))
     module('astrbot.core.config')
     module('astrbot.core.config.astrbot_config').AstrBotConfig=dict
@@ -246,6 +247,7 @@ def plugin_for(runner):
     plugin.runner=runner
     plugin.store=runner.store
     plugin._bg_tasks=set()
+    plugin._semantic_pending={}
     plugin._stop_panel=AsyncMock()
     return plugin
 
@@ -260,7 +262,8 @@ def test_actual_message_hook_captures_queued_classifier_turn(runner):
         runner.classify_text=AsyncMock(return_value={'name':'shower','done':False})
         await plugin.on_private_message(event('准备洗香香了'))
         await plugin.on_private_message(event('我在吃饭'))
-        await asyncio.gather(*list(plugin._bg_tasks))
+        results=await asyncio.gather(*list(plugin._bg_tasks),return_exceptions=True)
+        assert all(not isinstance(v,BaseException) or isinstance(v,asyncio.CancelledError) for v in results)
         assert runner.store.get(UMO,'active_event')['name']=='eating'
     asyncio.run(scenario())
 

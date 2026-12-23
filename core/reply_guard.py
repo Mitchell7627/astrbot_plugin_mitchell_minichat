@@ -4,7 +4,8 @@ import re
 
 from astrbot.core.message.components import Plain
 
-from .proactive_review import parse_review
+from .expression import bubble, protected, protected_fragments, trim_command, trim_commentary
+from .proactive_review import parse_review, strip_review_artifacts
 
 
 FALLBACK = "刚刚那句没说好，等我一下哦"
@@ -23,13 +24,16 @@ _DRAFT_SELF_TALK = re.compile(
 _FINAL_LINE = re.compile(r"(?im)^[ \t]*(?:final answer|final|最终回复|正式回复)\s*[:：][ \t]*")
 
 
-def inspect_text(text: str) -> tuple[str, str | None]:
-    """Return the safe text and a reason when the visible text was contaminated."""
+def _literal_spans(text):
     # Explicit code blocks and quoted examples are content, not channel markers.
-    protected = [
+    return [
         (m.start(), m.end())
-        for m in re.finditer(r'```[\s\S]*?```|`[^`\n]+`|[「“][^」”\n]+[」”]|(?m:^[ \t]*>[^\n]*)', text)
+        for m in re.finditer(r'```[\s\S]*?```|`[^`\n]+`|[「“『][^」”』\n]+[」”』]|(?m:^[ \t]*>[^\n]*)', text)
     ]
+
+
+def _inspect_draft(text):
+    protected = _literal_spans(text)
 
     def visible(match):
         return not any(a <= match.start() and match.end() <= b for a, b in protected)
@@ -60,8 +64,18 @@ def inspect_text(text: str) -> tuple[str, str | None]:
     return (text.strip(), "draft_removed") if blocks else (text, None)
 
 
+def inspect_text(text: str) -> tuple[str, str | None]:
+    """Clean visible reply text and assistant history without changing saved originals."""
+    clean, reason = _inspect_draft(text)
+    if clean:
+        clean, metadata_reason = strip_review_artifacts(clean, _literal_spans(clean))
+        reason = metadata_reason or reason
+    return clean, reason
+
+
 def inspect_proactive_text(text):
-    clean, draft_reason = inspect_text(text)
+    """Decode the model's one-call review and return only the sendable body."""
+    clean, draft_reason = _inspect_draft(text)
     if not clean:
         return clean, "not_needed", "", "", draft_reason
     body, model, summary, outline, metadata_reason = parse_review(clean)
@@ -135,14 +149,76 @@ def clean_final_response(run_context, response, *, refine=None) -> str | None:
     return reason
 
 
-def clean_result_chain(chain) -> str | None:
+def clean_result_chain(chain, *, current="", prior_action=False) -> str | None:
     visible = [p for p in chain if isinstance(p, Plain)]
     clean, reason = inspect_text("".join(p.text for p in visible))
-    if reason:
+    if current and clean:
+        if not prior_action:
+            clean, tail = trim_command(clean, current)
+            reason = tail or reason
+        clean, edit = trim_commentary(clean, current=current)
+        reason = edit or reason
+    if reason and visible:
         first = visible[0]
         first.text = clean or FALLBACK
         chain[:] = [p for p in chain if not isinstance(p, Plain) or p is first]
     return reason
+
+
+def finish_bubbles(segments, *, fragments=()):
+    """Called on the split chains, before TTS or the first visible send."""
+    for segment in segments:
+        plain = [p for p in segment if isinstance(p, Plain) and p.text.strip()]
+        combined = "".join(p.text for p in plain)
+        if plain and not protected(combined):
+            final = bubble(combined, fragments=fragments)
+            prefix = combined[:-len(plain[-1].text)]
+            if final.startswith(prefix):
+                plain[-1].text = final[len(prefix):]
+
+
+def bubble_formatter(chain, current):
+    text = "".join(p.text for p in chain if isinstance(p, Plain))
+    if not text.strip() or protected("", current):
+        return None
+    fragments = protected_fragments(text)
+    if fragments == (text,):
+        return None
+    return lambda segments: finish_bubbles(segments, fragments=fragments)
+
+
+async def save_bubble_text(splitter, event, response, run_context, current):
+    """Keep model history in step with Splitter without sending or changing its input."""
+    if not response or getattr(response, "role", "") != "assistant" or not run_context.messages:
+        return
+    saved = run_context.messages[-1]
+    if saved.role != "assistant" or getattr(saved, "tool_calls", None):
+        return
+    chain = getattr(getattr(response, "result_chain", None), "chain", None)
+    if not chain or getattr(response, "tools_call_name", None):
+        return
+    formatter = bubble_formatter(chain, current)
+    if not formatter:
+        return
+    preview = getattr(splitter, "preview_bubbles", None)
+    if preview:
+        segments = await preview(event, chain)
+    else:
+        from copy import deepcopy
+
+        segments = [deepcopy(chain)]
+    formatter(segments)
+    lines = ["".join(p.text for p in segment if isinstance(p, Plain)) for segment in segments]
+    final = "\n".join(line for line in lines if line.strip())
+    if not final:
+        return
+    if isinstance(saved.content, str):
+        saved.content = final
+    else:
+        from astrbot.core.agent.message import TextPart
+
+        others = [p for p in (saved.content or []) if getattr(p, "type", None) != "text"]
+        saved.content = [*others, TextPart(text=final)]
 
 
 def clean_loaded_messages(messages) -> list:

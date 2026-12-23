@@ -2,7 +2,7 @@
 
 import hashlib
 import re
-from datetime import datetime
+from . import companion as cp, discovery
 from statistics import median
 
 
@@ -102,8 +102,10 @@ def _signals(text):
         ):
             found[code] = MOODS[code]
     interest = LIKE.fullmatch(text.rstrip("啦喵哦呢呀"))
-    if interest and not found and not re.search(
-        r"你|我|他|她|说|让|发|叫|别|不|做什么|什么", interest[1]
+    if (
+        interest
+        and not found
+        and not re.search(r"你|我|他|她|说|让|发|叫|别|不|做什么|什么", interest[1])
     ):
         found["like:" + _key(interest[1])] = interest[1]
     match = PATTERN.match(text)
@@ -120,16 +122,34 @@ def _signals(text):
 
 
 def _date(at):
-    return datetime.fromtimestamp(at).date().isoformat()
+    return cp.date(at)
 
 
 def _learn(row, text, at):
+    if text:
+        cp.observe(row, text, at)
     if not text or len(text) > 120 or HYPOTHESIS.search(text):
         return
     day = _date(at)
+    negative = re.fullmatch(
+        r"(?:我|以后|再也|现在){0,3}(?:不喜欢|不爱|讨厌|别再提|不要再提)(?:吃|听|看|玩)?([\u3400-\u9fff]{2,7}?)[了啦喵。！]*",
+        text.strip(),
+    )
+    if negative:
+        for k, label in row.get("labels", {}).items():
+            if label in cp.TERMS and re.fullmatch(cp.TERMS[label], negative[1]):
+                row.setdefault("votes", {})[k] = [at, False, 0]
     for part in re.split(r"[，,。！!；;～~\n]+|(?:但是|不过|而是)", text):
         part = part.strip()
-        for code in _signals(part):
+        for code, word in _signals(part).items():
+            if code not in MOODS:
+                label = next(
+                    (k for k, p in cp.TERMS.items() if re.fullmatch(p, word)), None
+                )
+                if label:
+                    row.setdefault("labels", {})[code] = label
+                    if code.startswith("like:"):
+                        row.setdefault("votes", {})[code] = [at, True, 0]
             if code in MOODS:
                 mark = re.search(AFFECTION[code], part, re.I)
                 before = part[: mark.start()]
@@ -142,18 +162,24 @@ def _learn(row, text, at):
                     durable = re.search(
                         "以后|从今|再也|讨厌|不喜欢|不爱|总是|别再|不要再|别老", before
                     )
+                    existing = row.get("votes", {}).get(code)
+                    if existing and not existing[1] and not existing[2]:
+                        continue
                     row.setdefault("votes", {})[code] = [
                         at,
                         False,
                         0 if durable else at + 7200,
                     ]
                     continue
-                if re.search("喜欢|可以多|想要|好想|想|喜欢你", before):
+                if re.search("喜欢|可以多|喜欢你", before) or (
+                    re.search("想要|好想|想", before)
+                    and code not in row.get("votes", {})
+                ):
                     row.setdefault("votes", {})[code] = [at, True, 0]
             elif NEGATIVE.search(part):
                 continue
             counts = row.setdefault("signals", {}).setdefault(code, {})
-            counts[day] = min(99, counts.get(day, 0) + 1)
+            counts[day] = 1
         if not part or len(part) > 24 or NEGATIVE.search(part):
             continue
         usual = re.fullmatch(
@@ -196,12 +222,14 @@ def _learn(row, text, at):
                 if at - pending.get(key, 0) > 4 * 3600 or key not in pending:
                     pending.clear()
                     pending[key] = at
+                    if not re.search("要去|准备|打算", part):
+                        cp.start(row, key, at)
                 break
 
 
 def _prune(row, now):
-    cutoff = _date(now - 44 * DAY)
     for field in ("signals", "spans"):
+        cutoff = _date(now - (89 if field == "signals" else 44) * DAY)
         groups = row.get(field, {})
         for code, days in list(groups.items()):
             if not isinstance(days, dict):
@@ -217,50 +245,45 @@ def _prune(row, now):
                 :-160
             ]:
                 groups.pop(code)
+    cp.prune(row, now)
     row["delivered"] = [
         r for r in row.get("delivered", []) if 0 <= now - r["at"] < DAY * 7
     ][-36:]
 
 
-def learn(store, umo, turns, now):
+def learn(store, umo, turns, now, *, replay=False):
     """Chronological replay is idempotent. Skip records already incorporated."""
     existing = store.get(umo, "rhythm") or {}
     row = existing if isinstance(existing, dict) else {}
     since = row.get("through", 0)
+    prior = {}
     for text, at in sorted(turns, key=lambda x: x[1]):
-        if since < at <= now and now - at < DAY * 45:
+        if not text or not 0 <= now - at < 90 * DAY:
+            continue
+        if replay and not row.get("aggregated") and at <= since:
+            # Fill missing days only. Live votes, notes and corrections always win.
+            _learn(prior, text, at)
+            row.setdefault("hours", {}).setdefault(_date(at), {})[
+                str(cp.local(at).hour)
+            ] = 1
+        if since < at and not (replay and since and at <= since + 120):
             _learn(row, text, at)
             row["through"] = at
+    if replay:
+        for group in ("starts", "signals", "spans"):
+            for key, dates in prior.get(group, {}).items():
+                live = row.setdefault(group, {}).setdefault(key, {})
+                for day, value in dates.items():
+                    live.setdefault(day, value)
+        row["aggregated"] = True
     _prune(row, now)
     store.set(umo, "rhythm", row)
 
 
 def seed(store, umo, turns, now):
-    """First scheduled run may follow several live messages. Never replace them."""
-    row = store.get(umo, "rhythm") or {}
-    if row.get("seeded"):
-        return
-    prior = {}
-    for text, at in sorted(turns, key=lambda x: x[1]):
-        if now - DAY * 45 < at <= now:
-            _learn(prior, text, at)
-            prior["through"] = at
-    for group in ("signals", "spans"):
-        for code, days in prior.get(group, {}).items():
-            live = row.setdefault(group, {}).setdefault(code, {})
-            for day, count in days.items():
-                live.setdefault(day, count)
-    for group in ("votes", "declared"):
-        for code, record in prior.get(group, {}).items():
-            live = row.setdefault(group, {})
-            if code not in live or record[0] > live[code][0]:
-                live[code] = record
-    if not row.get("through") and prior.get("pending"):
-        row["pending"] = prior["pending"]
-    row["through"] = max(row.get("through", 0), prior.get("through", 0))
-    row["seeded"] = True
-    _prune(row, now)
-    store.set(umo, "rhythm", row)
+    """Import old activity once, preserving any live observations."""
+    if not (store.get(umo, "rhythm") or {}).get("aggregated"):
+        learn(store, umo, turns, now, replay=True)
 
 
 def declared(row, name, now):
@@ -304,13 +327,26 @@ def _votes(row, now):
 def recurring(row, now):
     votes = _votes(row, now)
     ranked = []
-    for code, days in row.get("signals", {}).items():
-        count = sum(_date(now - 44 * DAY) <= d <= _date(now) for d in days)
-        if (count >= 3 and votes.get(code, [0, True])[1]) or (
-            count and code in MOODS and votes.get(code, [0, False])[1]
+    signals = row.get("signals", {})
+    pinned = row.get("pinned", {})
+    for code in dict.fromkeys([*signals, *pinned, *votes]):
+        dates = signals.get(code, {})
+        count = len(cp.days(dates, now))
+        if votes.get(code, [0, True])[1] and (
+            code in pinned or code in votes or (count >= 3 and cp.days(dates, now, 30))
         ):
             ranked.append((code, count))
-    return sorted(ranked, key=lambda pair: -pair[1])
+    pick = row.get("pick", {})
+    return sorted(
+        ranked,
+        key=lambda pair: (
+            pair[0] in pinned,
+            pair[0] in votes,
+            pick.get("until", 0) > now and pick.get("code") == pair[0],
+            cp.weight(signals.get(pair[0], {}), now),
+        ),
+        reverse=True,
+    )
 
 
 def report(row, now):
@@ -355,12 +391,18 @@ def remember(store, umo, cid, text, now):
             "cid": _key(str(cid)),
             "lines": [_key(x) for x in lines if len(x) >= 6][:6],
             "mood": _patterns(text),
+            "intent": cp.intents(text),
         }
     )
+    for what, v in row.get("notes", {}).items():
+        if (what in text or (what == "做汉堡" and "汉堡" in text)) and v[
+            "day"
+        ] == _date(now):
+            v["mentioned"] = True
     store.set(umo, "rhythm", row)
 
 
-def context(row, cid, event, turns, now, enabled):
+def context(row, cid, event, turns, now, enabled, formal=False):
     hist = [
         v
         for v in row.get("delivered", [])
@@ -397,15 +439,22 @@ def context(row, cid, event, turns, now, enabled):
             prompt.append("可以围绕当下活动，也可聊家常；临近结束不追问进度。")
     if not enabled:
         return "\n".join(prompt), info
+    cp.hints(row, hist, prompt, info, now, formal)
     visible = {}
     for body, _ in turns:
         if not HYPOTHESIS.search(body):
             for part in re.split(r"[，,。！!；;～~\n]+", body):
                 visible.update(_signals(part))
     recent = {m for r in hist[-2:] for m in r.get("mood", [])}
+    recent.update(discovery.declined_moods(row, discovery.match(event, turns, now), now))
     choices = []
     for code, days in recurring(row, now):
-        word = MOODS.get(code) or visible.get(code)
+        word = (
+            MOODS.get(code)
+            or row.get("labels", {}).get(code)
+            or row.get("pinned", {}).get(code)
+            or visible.get(code)
+        )
         if (
             word
             and code not in recent
@@ -416,8 +465,20 @@ def context(row, cid, event, turns, now, enabled):
             )
         ):
             choices.append((code, days, word))
-    if choices:
-        code, days, word = choices[len(hist) % len(choices)]
+    learned = discovery.suggest(row, event, turns, now, recent)
+    if learned and not formal and cp.tone(row, now) != "quiet":
+        info["habit_days"] = learned["days"]
+        prompt.append(f"用户在「{learned['scene']}」时偏好「{learned['name']}」。仅作互动灵感，"
+                      "以最新意愿和人格为先，别照抄、声称用户刚提出过或据此推断状态。")
+    elif choices:
+        preferred = choices[0][0]
+        pick = row.get("pick", {})
+        priority = (
+            preferred in row.get("pinned", {})
+            or preferred in _votes(row, now)
+            or (pick.get("code") == preferred and pick.get("until", 0) > now)
+        )
+        code, days, word = choices[0 if priority else len(hist) % len(choices)]
         info.update(
             preference=code if code in MOODS else code.split(":")[0],
             preference_days=days,
@@ -436,7 +497,15 @@ def context(row, cid, event, turns, now, enabled):
     if avoid:
         prompt.append(
             "这次避免重复或不受欢迎的互动："
-            + "、".join(MOODS[k] for k in sorted(avoid) if k in MOODS)
+            + "、".join(
+                filter(
+                    None,
+                    (
+                        MOODS.get(k) or row.get("labels", {}).get(k)
+                        for k in sorted(avoid)
+                    ),
+                )
+            )
         )
     return "\n".join(prompt), info
 
@@ -448,12 +517,30 @@ def check(text, row, cid, now, enabled):
         if cid and r["cid"] == _key(str(cid)) and 0 <= now - r["at"] < 7 * DAY
         for h in r["lines"]
     }
+    if enabled and cp.tone(row, now) == "quiet":
+        return "quiet_request"
+    if enabled and cp.repeat(
+        [
+            r
+            for r in row.get("delivered", [])
+            if cid and r["cid"] == _key(str(cid)) and r["at"] <= now
+        ],
+        text,
+        now,
+    ):
+        return "recent_intent"
     rejected = (
         {k for k, v in _votes(row, now).items() if not v[1]} if enabled else set()
     )
     for line in re.split(r"[\r\n。？！!?；;]+", text):
         if _key(_norm(line)) in recent:
             return "recent_line"
+        if any(
+            re.search(cp.TERMS[label], line)
+            for k, label in row.get("labels", {}).items()
+            if k in rejected and label in cp.TERMS
+        ):
+            return "disliked_gesture"
         if rejected.intersection(_patterns(line)):
             return "disliked_gesture"
     return ""

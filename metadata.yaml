@@ -1,14 +1,21 @@
 name: "astrbot_plugin_mitchell_minichat"
-display_name: "主动私聊Mini"
+display_name: "主动私聊 MiniChat"
 author: "Mitchell7627"
-version: "v0.3.22"
-desc: "QQ 私聊的主动消息插件：加权曲线挑时机，结合事件感知、在场状态与约定时间点决定说什么；支持分段发送、睡眠免打扰，自带 Web 面板。仅支持 aiocqhttp，问题请走 GitHub Issues。"
+version: "v0.4.0"
+desc: "MiniChat · AstrBot 的 QQ 主动私聊插件。结合角色语气、最近对话与生活习惯选择开口时机，支持跨日约定、三餐提醒、睡眠免打扰和发前自检。"
 repo: "https://github.com/Mitchell7627/astrbot_plugin_mitchell_minichat"
 astrbot_version: ">=4.29.0"
 support_platforms:
   - aiocqhttp
 tags:
-  - 主动消息
-  - 拟人
-  - 分段
-  - 睡眠提醒
+  - 主动私聊
+  - 习惯学习
+  - 约定提醒
+  - 睡眠免打扰
+  - 消息分段
+views:
+  - name: mini
+    target: plugin_page
+    title: "主动私聊 MiniChat"
+    description: "查看聊天安排和发前自检，管理习惯、饭点与提醒。"
+    icon: "views/mini/icon.png"

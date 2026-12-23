@@ -77,6 +77,7 @@ QUESTION_MARKS = ("吗", "嘛", "？", "?")
 _INTERROGATIVE_RE = re.compile(r"(几|多少|多久|多长时间|啥|什么|哪|怎么)")
 # 前置特殊疑问：「什么时候去开会」「几点洗澡」——疑问词在谓语前面
 _Q_HEAD_RE = re.compile(r"(什么时候|啥时候|几点|几时|谁|哪里|哪儿|哪个|怎么|咋)")
+_HOW_MODIFIERS = re.compile(r"(?:又|还|先|就|突然|会|能|要|去|在|想|自己|一个人|单独|一起|往外|往家|走路)*")
 
 # ---------------------------------------------------------------- 人称
 # 第三人称主语（只在这些词出现在**分句开头**、且后面跟谓语时才认）
@@ -218,7 +219,38 @@ def is_question_clause(text: str, idx: int, kw_len: int = 0, window: int = 14) -
     # 前置特殊疑问：「什么时候去开会」「几点洗澡」——疑问词在命中词前面
     head = clause_head(text, idx, window=14)
     match = _Q_HEAD_RE.search(head)
-    return bool(match) and (match.end() == len(head) or head[match.end()] in "去在要能会想")
+    if not match:
+        return False
+    remaining = head[match.end():].strip()
+    return (not remaining or remaining[0] in "去在要能会想"
+            or match[0] in ("怎么", "咋") and bool(_HOW_MODIFIERS.fullmatch(remaining)))
+
+
+_AWAY_CORRECTION_RE = re.compile(
+    r"(?:我(?:自己)?)?\s*(?:其实|现在|今天|一直|明明|根本|压根|还|都|从来){0,4}"
+    r"(?:(?P<rhetorical>哪有)(?:自己)?(?:出去|出(?:过)?门|在外[面边头])|"
+    r"没(?:有)?(?:自己)?(?:出去|出(?:过)?门|在外[面边头])|不在外[面边头]|在家(?:里)?)"
+    r"[过了咯喽啦呀啊喵哦呢\s]*"
+)
+_PRESENCE_CLAUSE = re.compile(rf"[^{re.escape(CLAUSE_BOUNDARY)}]+")
+
+
+def away_correction(text: str) -> re.Match | None:
+    """Find the last direct correction about the speaker's present whereabouts."""
+    if not any(word in text for word in ("哪有", "没", "不在外", "在家")):
+        return None
+    for clause in reversed(list(_PRESENCE_CLAUSE.finditer(text))):
+        value = clause[0].strip()
+        match = _AWAY_CORRECTION_RE.fullmatch(value)
+        if not match or not match["rhetorical"] and text[clause.end():clause.end() + 1] in ("？", "?"):
+            continue
+        anchor = clause.start() + len(clause[0]) - len(clause[0].lstrip()) + len(value) - 1
+        if any(guard(text, anchor) for guard in (is_reported_clause, is_conditional_clause, is_dream_clause)):
+            continue
+        if is_future_clause(text, anchor, prev_max=4) or is_far_past_clause(text, anchor, prev_max=4):
+            continue
+        return clause
+    return None
 
 
 def is_third_person_subject(text: str, idx: int, extra_names=()) -> bool:

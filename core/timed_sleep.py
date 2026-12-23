@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from . import text_rules as rules
 from .appointment import _alternative_clock, _dated_at, _selected_day, find_clock, resolve_clock
+from .habits import HKT, local_now
 
 GRACE_SECONDS = 5 * 60
 
@@ -110,11 +111,12 @@ def target(text, candidate, now: datetime, *, night_start, wake, max_hours, days
         at = resolve_clock(clock, now, max_hours)
     if at is None:
         return None
-    return at if at > now.timestamp() else None
+    local_at = datetime.fromtimestamp(at).replace(tzinfo=HKT).timestamp()
+    return local_at if local_at > now.replace(tzinfo=HKT).timestamp() else None
 
 
 def night_of(stamp, night_start):
-    local = datetime.fromtimestamp(stamp)
+    local = local_now(stamp)
     if (local.hour, local.minute) < night_start:
         local -= timedelta(days=1)
     return local.date().isoformat()
@@ -129,7 +131,7 @@ def early_nudge(text):
 def confirmation(result):
     status = result["status"]
     if status == "saved":
-        return f"好，到{datetime.fromtimestamp(result['at']):%m月%d日 %H:%M}再催你睡。"
+        return f"好，到{local_now(result['at']):%m月%d日 %H:%M}再催你睡。"
     if status == "cancelled":
         return "好，这次约好的催睡取消啦。"
     if status == "disabled":
@@ -158,7 +160,7 @@ def refine_confirmation(text, result):
     if committed:
         announced = find_clock(text)
         if announced:
-            received = datetime.fromtimestamp(result["received_at"]).replace(tzinfo=None)
+            received = local_now(result["received_at"]).replace(tzinfo=None)
             probe = Candidate(0, len(text), announced, explicit=True)
             at = target(text, probe, received, night_start=result["night_start"], wake=result["wake"],
                         max_hours=result["max_hours"], days=result["days"])

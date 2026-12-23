@@ -15,7 +15,7 @@
     }
     return bridge();
   }
-  const state = { status: null, tasks: null, config: null, prob: null, probPreview: null, tab: "overview", busy: new Set(), decisions: {}, logOpen: new Set() };
+  const state = { status: null, tasks: null, config: null, prob: null, probPreview: null, tab: "overview", decisions: {}, logOpen: new Set() };
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
@@ -94,6 +94,174 @@
       btn.classList.remove("loading");
     }
   }
+  const icons = {
+    person:"M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2c0-7 16-7 16 0v2",
+    right:"m9 6 6 6-6 6",calendar:"M7 3v4m10-4v4M3 10h18M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2Z",
+    bubble:"M21 11a9 8 0 0 1-9 8H9l-5 2 1-5A9 8 0 1 1 21 11Z",
+    clock:"M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18M12 7v5l3 2",pulse:"M3 10v4m4-7v10M12 3v18m5-14v10m4-7v4",
+    moon:"M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z", split:"M4 12h5q3 0 3-3T15 6h5m-3-3 3 3-3 3M9 12q3 0 3 3t3 3h5m-3-3 3 3-3 3",
+    list:"M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11",
+    pen:"m4 15 12-12 5 5-12 12-6 1zM14 5l5 5",display:"M3 4h18v13H3zM8 21h8m-4-4v4",
+    sliders:"M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm6 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
+    check:"M20 12a8 8 0 1 1-8-8m-4 7 4 4 9-11", layers:"m3 8 9-5 9 5-9 5zM3 13l9 5 9-5M3 18l9 4 9-4",
+    leaf:"M4 17C1 4 15 7 20 3q1 18-14 15M3 21l11-11"
+  };
+  const symbol = k => `<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[k]}"/></svg>`;
+  const groups = [
+    ["聊天", [["basic","主动聊天","bubble"],["prob","聊天频率","pulse"],["sleep","睡眠与免打扰","moon"],["appointments","约定提醒","calendar"]]],
+    ["互动", [["presence","在场与返回","person"],["event","事件感知","clock"],["rules","事件规则","list"],["judge","识别判定","check"]]],
+    ["生成", [["context","对话上下文","layers"],["tokens","用量与上下文窗口","leaf"],["segments","分段发送","split"],["prompts","内置提示词","pen"]]],
+    ["系统", [["panel","面板与访问","display"],["other","其他设置","sliders"]]]
+  ];
+  const titles = Object.fromEntries(groups.flatMap(([,rows])=>rows.map(([id,title])=>[id,title])));
+  const pageBox = key => $("[data-page='"+key+"']");
+  let currentPage = "", indexScroll = 0, saving = false;
+  const drafts = new Map(), baseline = new Map();
+  const mealKey = () => "meal:" + $("#habits-form").dataset.owner;
+  const controls = box => $$("[data-path], [data-rule], textarea[id^=ov-], [data-meal] [name], #habits-style",box);
+  const valueOf = el => el.type==="checkbox" ? el.checked : el.value;
+  function values(box) {
+    return controls(box).map(valueOf);
+  }
+  function restore(box, fields) {
+    if (!fields) return;
+    const list=controls(box);
+    fields.forEach(([i,val])=>{
+      const el=list[i];
+      if(!el) return;
+      if(el.type==="checkbox") el.checked=val;
+      else el.value=val;
+      if(el.id) {
+        const range=$('[data-sync="'+el.id+'"]',box);
+        if(range) range.value=val;
+      }
+      if(el.name==="mode") {
+        const clock=el.closest("[data-meal]").querySelector("[data-meal-clock]");
+        clock.classList.toggle("hidden",val!=="manual");
+        $$("input",clock).forEach(input=>input.required=val==="manual");
+      }
+    });
+  }
+  function rememberBase(key,box) {
+    const saved=values(box);
+    baseline.set(key,saved);
+    const draft=drafts.get(key);
+    if(key==="rules" && draft) buildRuleRows(draft.length/7);
+    restore(box,draft);
+  }
+  function buildRuleRows(count) {
+    $("#rules-list").innerHTML=Array.from({length:count},(_,i)=>ruleRow({},i)).join("");
+  }
+  function changed(key,box=pageBox(key)) {
+    const base=baseline.get(key);
+    if(!base || !box) return;
+    const fields=values(box);
+    const diff=fields.map((v,i)=>[i,v]).filter(([i,v])=>v!==base[i]);
+    if(fields.length!==base.length || diff.length) drafts.set(key,key==="rules"?fields.map((v,i)=>[i,v]):diff);
+    else drafts.delete(key);
+    updateButtons();
+  }
+  function track(ev) {
+    const box=ev.target.closest("[data-page],#habits-form");
+    if(!box) return;
+    changed(box.dataset.page||mealKey(),box);
+  }
+  for(const event of ["input","change"]) document.addEventListener(event,track);
+  window.addEventListener("beforeunload",ev=>{
+    if(drafts.size){ev.preventDefault();ev.returnValue=true;}
+  });
+  function updateButtons(){
+    const dirty=drafts.has(currentPage);
+    const isProb=currentPage==="prob";
+    const isPrompt=currentPage==="prompts";
+    $(".savebar").hidden=!dirty||isProb||isPrompt;
+    $("#discard").hidden=!dirty||(!isProb&&!isPrompt);
+    $("#prob-fab").classList.toggle("hidden",!(dirty&&isProb&&state.tab==="config"));
+    const promptSave=$('[data-act="overrides-save"]');
+    if(promptSave) promptSave.hidden=!drafts.has("prompts");
+    $("#habits-save").hidden=!drafts.has(mealKey());
+    $("#meal-dirty").textContent=drafts.has(mealKey())?"未保存":"";
+    $$("[data-open]").forEach(el=>{
+      const dirty=drafts.has(el.dataset.open);
+      $("small",el).textContent=dirty?"未保存":el.dataset.detail;
+      el.classList.toggle("unsaved",dirty);
+    });
+  }
+  function discardPage(){
+    if(saving || !confirm("放弃本页未保存的修改？")) return;
+    const box=pageBox(currentPage), base=baseline.get(currentPage);
+    if(!base || box.inert) return;
+    if(currentPage==="rules") buildRuleRows(base.length/7);
+    restore(box,base.map((v,i)=>[i,v]));
+    drafts.delete(currentPage);
+    applyConditions();
+    if(currentPage==="appointments") describeReminders();
+    if(["prob","sleep"].includes(currentPage)) {
+      clearTimeout(previewTimer); clearTimeout(sleepPreviewTimer);
+      previewTimer=sleepPreviewTimer=null;
+      ++previewSeq; state.probPreview=null; renderPresets();renderProbability();updatePreviewUI();
+    }
+    updateButtons();
+  }
+  function renderIndex() {
+    const query=$("#settings-search").value.trim().toLowerCase();
+    const engine=state.config?.custom_engine||{}, fs=state.config?.friend_settings||{};
+    const interval=fs.schedule_settings;
+    const hints={basic:fs.enable?"已开启":"已关闭", appointments:engine.enable_appointment?"已开启":"已关闭",
+      prob:interval?interval.min_interval_minutes+"–"+interval.max_interval_minutes+" 分钟":"",
+      sleep:engine.enable_sleep_reminder?"已开启":"已关闭"};
+    $("#categories").innerHTML=groups.map(([group,rows])=>{
+      const body=rows.map(([id,title,icon])=>{
+        const box=pageBox(id);
+        if(!box) return "";
+        const words=$$("label,.hint,h3,.switch",box).map(n=>n.textContent).join(" ");
+        if(query && !(group+title+words+(id==="tokens"?"token":"")).toLowerCase().includes(query))return "";
+        return `<button class="entry" data-open="${id}" data-detail="${esc(hints[id]||"")}">${symbol(icon)}<span>${title}</span><small></small>${symbol("right")}</button>`;
+      }).join("");
+      return body?`<section><h3>${group}</h3><div class="sheet">${body}</div></section>`:"";
+    }).join("")||'<p class="muted">没找到匹配的设置，换个关键词试试。</p>';
+    updateButtons();
+  }
+  $("#settings-search").addEventListener("input",renderIndex);
+  function showPage(key,move=true) {
+    if(key && !pageBox(key)) return;
+    const main=$(".main"), from=currentPage;
+    if(!from && key) indexScroll=main.scrollTop;
+    if(key!==from){
+      ++previewSeq; ++probabilityRequest;
+      clearTimeout(previewTimer);clearTimeout(sleepPreviewTimer);
+      previewTimer=sleepPreviewTimer=null;
+      state.probPreview=null;
+      updatePreviewUI();
+    }
+    currentPage=key;
+    $("#settings-index").hidden=!!key;
+    $(".subhead").hidden=!key;
+    $("#sub-title").textContent=titles[key]||"";
+    $$("[data-page]").forEach(box=>box.hidden=box.dataset.page!==key);
+    $("#config-root").hidden=!$("#config-root [data-page]:not([hidden])");
+    updateButtons();
+    showSaveOptions(false);
+    if(!move) return;
+    const target=key?pageBox(key):$("#settings-index");
+    if(!matchMedia("(prefers-reduced-motion:reduce)").matches)
+      target.animate([{opacity:.25,transform:`translateX(${key?18:-18}px)`},{opacity:1,transform:"none"}],{duration:220,easing:"ease-out"});
+    main.scrollTop=key?0:indexScroll;
+    if(key) $("#sub-title").focus({preventScroll:true});
+    else $('[data-open="'+from+'"]')?.focus({preventScroll:true});
+    if(key==="prob"||key==="sleep") loadProbability().catch(showErr);
+    if(key==="rules"&&!state.rules) loadRules().catch(showErr);
+    if(key==="prompts"&&!state.overrides) loadOverrides().catch(showErr);
+  }
+  function enterPage(key) {
+    if(!pageBox(key)) return;
+    try { history.pushState({...history.state,miniPage:key},""); } catch {}
+    showPage(key);
+  }
+  window.addEventListener("popstate",ev=>{
+    if(state.tab==="config") showPage(ev.state?.miniPage||"");
+  });
+  $("#discard").addEventListener("click",discardPage);
 
   // ---------------------------------------------------------------- 数据
   async function refreshAll() {
@@ -101,7 +269,7 @@
       api("GET", "status"), api("GET", "tasks"), api("GET", "config"), api("GET", "schema"),
     ]);
     state.status = status; state.tasks = tasks; state.config = config; state.schema = schema;
-    await loadDecisions();
+    await Promise.all([loadDecisions(),loadReview().catch(()=>{})]);
     renderAll();
   }
 
@@ -123,17 +291,17 @@
     catch (e) { if (e.code === "E_AUTH") showLogin(); }
   }
 
+  let probabilityRequest=0;
   async function loadProbability() {
-    const umo = ($("#prob-umo") || {}).value || "";
-    state.probPreview = null; // 拉真实数据时清掉预览
-    updatePreviewUI();
-    state.prob = await api("GET", "probability", umo ? { umo } : {});
+    const umo=probUmo(), seq=++probabilityRequest;
+    ++previewSeq;
+    const data=await api("GET","probability",umo?{umo}:{});
+    if(seq!==probabilityRequest || umo!==probUmo()) return;
+    state.prob=data;
+    state.probPreview=null;
     renderProbability();
-    renderProbTune();
-    renderProbSleep();
-    renderProbAway();
-    renderProbReturnSoon();
-    loadRules();
+    updatePreviewUI();
+    if(drafts.has(currentPage) && ["prob","sleep"].includes(currentPage)) schedulePreview();
   }
 
   // ---------------------------------------------------------------- 渲染：头部
@@ -155,7 +323,9 @@
     renderOverview();
     renderTasks();
     renderConfig();
-    if (state.tab === "prob") loadProbability().catch(showErr);
+    if(state.tab==="config"&&["prob","sleep"].includes(currentPage)) loadProbability().catch(showErr);
+    if(state.tab==="habits") loadHabits().catch(showErr);
+    if(state.tab==="review") renderReviews();
   }
 
   function showErr(err) { toast(err.message || String(err), "err"); }
@@ -168,7 +338,7 @@
   // 多个会话时，概览/概率页都靠这个下拉框决定看哪一个，不再猜「第一个」
   function renderSessionSelects() {
     const list = sessionList();
-    [$("#ov-umo"), $("#prob-umo")].forEach((sel) => {
+    [$("#ov-umo"), $("#prob-umo"), $("#habits-umo"),$("#review-umo")].forEach((sel) => {
       if (!sel) return;
       const cur = sel.value;
       sel.innerHTML = list.length
@@ -179,11 +349,14 @@
         : `<option value="">（还没有会话）</option>`;
       if (cur && list.some((it) => it.umo === cur)) sel.value = cur;
     });
-    const n = list.length;
+    const n=list.length;
+    $("#review-umo").hidden=n<2;
+    $("#habits-umo").hidden=n===1;
+    $("#prob-umo").hidden=n===1;
     if ($("#ov-count")) {
       $("#ov-count").textContent = n ? `${n} 个会话 · 下方显示所选对象` : "还没有会话";
     }
-    if ($("#prob-hint")) $("#prob-hint").textContent = n ? "概率按选中会话的当前状态计算" : "还没有会话";
+    $("#prob-hint").textContent=n?"预览按当前会话计算，频率设置对所有会话生效":"还没有会话";
   }
 
   const activityNames = {eating:"吃饭", cooking:"做饭", shower:"洗澡", working:"工作", study:"学习", gaming:"玩游戏", exercise:"运动", meeting:"开会", commute:"路上", movie:"看电影", nap:"午休", shopping:"购物", hosp:"就医", errand:"办事", date:"约会", drinking:"喝东西", other:"其他活动"};
@@ -197,6 +370,9 @@
       (e.elapsed != null ? "，已经约" + e.elapsed + "分钟" : "") +
       (e.remaining != null ? "，预计还剩" + e.remaining + "分钟" : ""));
     if (e.activity) cues.push(e.declared ? "时长按你说过的习惯估算" : e.samples ? "时长参考了" + e.samples + "天记录" : "时长按当前设置估算");
+    if (e.pace) cues.push(paces[e.pace]);
+    if (e.tone) cues.push("临时状态 · "+tones[e.tone]);
+    if (e.note) cues.push("有一件今天可轻聊的计划，未设提醒");
     if (e.arrived) cues.push("说过已到家");
     if (e.comfort) cues.push("刚聊到烦心事");
     if (e.turn_count) cues.push("近期有" + e.turn_count + "条用户消息");
@@ -204,6 +380,7 @@
     if (e.plans) cues.push("还有" + e.plans + "个约定");
     if (e.answered === true) cues.push("上次主动后你回过消息");
     if (e.answered === false) cues.push("暂未收到回复，不猜原因");
+    if (e.habit_days != null) cues.push("参考了当前情境的偏好（"+e.habit_days+" 天有记录）");
     if (e.preference) cues.push("可参考" + preferenceNames[e.preference] + "（" + e.preference_days + "天有记录）");
     if (e.persona_loaded != null) cues.push(e.persona_loaded ? "已提供角色提示词" : "未读取到角色提示词");
     return '<ul class="cues">' + cues.filter(Boolean).map(x => '<li>'+esc(x)+'</li>').join("")+'</ul>';
@@ -216,35 +393,60 @@
       host.innerHTML = '<div class="card"><h2>先添加一个聊天对象</h2><p>到「聊天安排」添加会话，就能看到她什么时候会来找你。</p><button class="btn" data-go="tasks">去添加</button></div>';
       return;
     }
-    const p = s.rhythm?.[t.umo] || {};
     const eng = state.config?.custom_engine || {};
     const here = t.away?.active ? "away" : t.together?.active ? "together" : "unknown";
     const ev = t.event && t.event.expires_at > s.now ? t.event : null;
-    const when = t.scheduled && t.next_at ? new Date(t.next_at * 1000).toLocaleString("zh-CN",{hour12:false,month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",timeZone:"Asia/Hong_Kong"}) : "暂无安排";
     const muted = t.sleep?.state === "sleeping";
-    const activity = !ev ? "暂时没有确认的活动" : (ev.confirmed === false ? "还在确认 · " : (whoNames[ev.subject] || "") + "在") + ev.label;
-    const about = !ev ? "有新消息时会再判断。" : (ev.learned_days===-1 ? "按你说的时长" : ev.learned_days ? "按" + ev.learned_days + "天记录" : "按设置") + "估计还有" + Math.ceil((ev.expires_at-s.now)/60) + "分钟。";
-    const btn = (op,label) => '<button class="btn ghost" data-act="task" data-op="'+op+'" data-umo="'+esc(t.umo)+'">'+label+'</button>';
-    const rhythmList = (p.durations || []).map(d => '<li>'+esc(d.name)+'<b>'+(d.minutes ? '约 '+d.minutes+' 分钟' : '还在学习')+'</b><span>'+(d.declared?'你说过的时长':d.days+' 天记录')+'</span></li>');
-    const prefs = (p.habits||[]).map(h => '<li>'+esc(h.name)+'<b>互动偏好</b><span>'+h.days+' 天出现</span></li>');
+    const cap = t.unanswered_limit ?? state.config?.friend_settings?.schedule_settings?.max_unanswered_times;
+    const off = !s.plugin.enable ? "主动聊天已关闭" : !s.plugin.started ? "尚未启动" :
+      muted ? "休息中" : !t.scheduled || !t.next_at ? "暂未排程" : "";
+    const time = off ? "" : hk(t.next_at);
+    const date = time && time.slice(0,10) !== hk(s.now).slice(0,10) ? time.slice(5,10)+" · " : "";
+    const why = muted ? "睡眠免打扰" : !s.plugin.enable ? "可在设置的「主动聊天」中开启" :
+      off ? (cap && t.unanswered>=cap ? "已达到连续未回复上限" : "前往安排查看详情") :
+      "香港时间 · 到时再决定是否开口";
+    const label = ev ? String(ev.label || ev.name || "活动中") : "";
+    const prefix = /^(?:正在|在|准备|去|已|刚|要|正|外出|出门|回家|离开)/.test(label) ? "" : "在";
+    const activity = ev ? " · " + (ev.confirmed === false ? "待确认 " : (whoNames[ev.subject] || "")+prefix) + label : "";
+    const reviews = (state.reviews || []).filter(v=>v.umo===t.umo);
+    const last = reviews.find(v=>v.delivered_segments>0);
+    const recentTime = at => hk(at).slice(hk(at).slice(0,10)===hk(s.now).slice(0,10)?11:5);
+    const history = reviews.map(v=>({at:v.at, target:"review", text:v.delivered_segments ?
+      "主动聊天 · "+v.delivered_segments+" 段已送达" : "未发送 · "+(reviewReasons[v.reason]||"本轮跳过")}));
+    const kinds = {event:"活动",away:"外出",return:"返回",end:"结束",sleep:"睡眠",wait:"待睡",stop:"结束",appointment:"约定"};
+    for(const d of state.decisions[t.umo]||[]) {
+      if(!["applied","llm_yes"].includes(d.action)) continue;
+      history.push({at:d.ts,target:"tasks",text:(kinds[d.kind]||"状态")+" · "+(d.undo_state==="undone"?"已撤销":d.kw||"已记录")});
+    }
+    const timeline = history.filter(v=>v.at).sort((a,b)=>b.at-a.at).slice(0,3);
+    const line = (label,value,go,icon,extra="")=>`<button class="entry" data-go="${go}" ${extra}>${symbol(icon)}<span>${label}</span><strong>${esc(value)}</strong>${symbol("right")}</button>`;
     host.innerHTML = `<section class="welcome">
-      <div><div class="eyebrow">${!s.plugin.enable ? "已关闭" : muted ? "休息中 · 暂不打扰" : "下次看看 · 香港时间"}</div>
-      <h2>${!s.plugin.enable ? "主动聊天已关闭" : esc(when)}</h2>
-      <p>${muted ? "醒来后再看情况。" : !t.scheduled ? "查看聊天安排，了解暂停的原因。" : "她会先看当时的情况，再决定要不要来聊天。"}</p>
-      <button class="btn" data-go="review">查看发前自检 <span aria-hidden="true">→</span></button></div>
-      <svg viewBox="0 0 205 148" aria-hidden="true"><circle cx="101" cy="73" r="66" fill="#c1e9d9"/><g stroke="#21584d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"><path fill="#fff9ed" d="M52 53 L54 19 L84 38 Q103 32 123 38 L152 20 L153 57 Q179 107 137 119 Q103 131 64 116 Q27 100 52 53Z"/><path d="M72 72 q6 -9 13 0 M119 72 q6 -9 13 0 M91 84 q6 8 11 0 q6 8 11 0" fill="none"/><path d="M52 77 l-19 -4 m20 12 -20 4 M152 77 l18 -4 m-19 12 19 4" fill="none"/></g><g fill="#f28465"><ellipse cx="70" cy="83" rx="9" ry="5"/><ellipse cx="134" cy="83" rx="9" ry="5"/><path d="M162 21 C153 5 139 23 162 35 C186 18 170 6 162 21"/></g></svg>
-      </section><div class="home-pair">
-      <section class="card"><h3>当前状态</h3><div class="location-line">${presenceNames[here]}</div><p class="value">${esc(activity)}</p><p class="note">${esc(about)}</p>
-      <div class="row wrap gap8">${ev?btn("clear-event","已经结束"):""}<button class="btn ghost" data-go="tasks">查看或纠正状态</button></div></section>
-      <section class="card"><h3>最近的约定</h3><p class="value">${esc(appointmentText(t, eng))}</p>
-      <p class="note">${eng.enable_appointment===false ? "可在更多设置中开启。" : t.appointment?.at ? "按约定时间提醒，和普通主动聊天分开安排。" : "在聊天中说出时间和事项，就可以记下来。"}</p>
-      <button class="btn ghost" data-go="config" data-focus="appointments">查看提醒设置</button></section></div>
-      <section class="card"><h3>她记住的习惯</h3><p class="note">${eng.learn_rhythm===false ? "已停止学习，保留以前的统计。" : "只参考近 45 天。至少 3 天时长接近才会采用，猜不准就按设置来。"}</p>
-      <ul class="learned">${prefs.join("")}${rhythmList.join("")}</ul>
-      <p class="note">${p.other ? "另有 "+p.other+" 种常用开头或喜好，合适时才参考。" : !rhythmList.length && !prefs.length ? "还在了解你，正常聊天就好。" : ""}</p>
-      <div class="row wrap gap8"><button class="btn ghost" data-act="rhythm-toggle">${eng.learn_rhythm===false?"继续学习":"暂停学习"}</button>
-      ${$("#habits-form")?'<button class="btn ghost" data-go="habits">调整饭点</button>':""}</div></section>
-      `;
+        <div><div class="eyebrow">${off?"当前安排":"下次判断"}</div>
+        <h2 class="${off?"paused":""}">${esc(off||date+time.slice(11))}</h2>
+        <div class="muted">${esc(why)}</div></div>
+      <svg class="sleep-art" viewBox="0 0 320 174" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="173" cy="83" r="72" fill="currentColor" opacity=".055" stroke="none"/>
+        <circle cx="173" cy="83" r="60" fill="currentColor" opacity=".085" stroke="none"/>
+        <path opacity=".24" d="M38 136H272M70 145h124m14 0h32M20 106h49m205-10h22"/>
+        <g fill="var(--sky-cat)" stroke-width="2.6">
+          <path d="M77 129C39 132 31 78 54 81c15 2-11 31 29 29"/>
+          <path d="M70 131q-12-20 7-37c14-16 52-28 88 2l32 37Z"/>
+          <path d="M128 100q0-17 8-27l3-32q1-5 6-3l24 15q18-3 34 3l25-12q5-2 5 4l-1 32q12 23-1 38-9 13-47 12-54-1-56-30Z"/>
+          <path d="M132 134q-6-14 10-16 16 0 16 16Zm72 0q1-16 16-15 13 1 11 15Z"/>
+          <path d="M151 92q6 7 14 0m33 0q7 8 14 0m-39 11q4 6 9 0 5 6 9 0M139 99l-23-5m23 12-20 4m106-11 21-5m-19 12 20 4"/>
+        </g>
+        <g fill="currentColor" stroke="none"><path d="M55 35q3 14 13 14-11 2-13 14-2-12-13-14 11-1 13-14Zm207 12q2 9 10 10-8 2-10 10-2-8-10-10 8-1 10-10ZM100 57q1 7 7 8-6 1-7 8-1-7-7-8 6-1 7-8Z"/>
+        <circle cx="86" cy="30" r="2.2"/><circle cx="245" cy="25" r="2"/><circle cx="271" cy="122" r="2"/></g>
+        <path stroke-width="3" d="M177 34h9l-9 8h9m6-24h14l-14 13h14"/>
+      </svg>
+      </section>
+      <div class="sheet">
+        ${line("当前状态",presenceNames[here]+activity,"tasks","person")}
+        ${line("最近约定",appointmentText(t,eng,s.now),"config","calendar",'data-focus="appointments"')}
+        ${line("上次主动",last?recentTime(last.at)+" · 已发送 "+last.delivered_segments+" 段":"近期暂无发送记录","review","bubble")}
+      </div>
+      <div class="section-line"><h3>最近动态</h3><button class="text-link" data-go="review">查看自检 ›</button></div>
+      <div class="sheet timeline">${timeline.map(v=>`<button class="entry" data-go="${v.target}" data-at="${Number(v.at)}"><time>${recentTime(v.at)}</time><span>${esc(v.text)}</span>${symbol("right")}</button>`).join("")||'<p class="muted">有新的主动消息或状态变化时，这里会显示最近三条。</p>'}</div>`;
   }
 
   function hk(ts) {
@@ -255,13 +457,19 @@
     const p = Object.fromEntries(parts.map(part => [part.type,part.value]));
     return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
   }
-  function appointmentText(task, engine) {
+  function appointmentText(task, engine, today) {
     if (engine.enable_appointment === false) return "约定提醒已关闭";
     const a = task?.appointment;
     if (!a?.at) return "暂时没有约定";
     const extra = a.lead_at > (a.observed_at || Date.now()/1000) && a.lead_at < a.at ? " · " + hk(a.lead_at) + " 提前提醒" : "";
     const more = extra + (a.pending > 1 ? " · 另有 " + (a.pending - 1) + " 条" : "");
     const follow = a.stage === "due" && a.follow_up_at && engine.appointment_followup_enabled !== false;
+    if (today) {
+      const when=hk(follow ? a.follow_up_at : a.at);
+      const day=when.slice(0,10);
+      const short=day===hk(today).slice(0,10)?"今天":day===hk(today+86400).slice(0,10)?"明天":day.slice(5);
+      return short+" "+when.slice(11)+" · "+(a.label||"约定")+(follow?"（跟进）":"");
+    }
     return hk(follow ? a.follow_up_at : a.at) + " · " + (a.label || "约定") + (follow ? "（未回复时跟进）" : "") + more;
   }
 
@@ -320,32 +528,33 @@
     model_bad_label: "自检标签无法读取", model_unreported: "未返回自检标签，按程序规则核对", not_needed: "未调用模型",
   };
   const reviewReasons = {
-    review_metadata_blocked:"自检格式异常，已拦截",
-    event_followup_wait: "本次活动已跟进，等待新的进展",
-    delivery: "完成发送检查", proactive_self_skip: "模型选择跳过或标签异常", proactive_filtered: "核对后没有可发送内容",
+    quiet_request:"按你说的先不打扰", delivery: "完成发送检查", proactive_self_skip: "模型选择跳过", proactive_filtered: "核对后没有可发送内容",
+    review_metadata_blocked: "自检标签异常，程序拦截", event_followup_wait: "本次活动已跟进，等待新的进展",
     clock_conflict: "与当前时间不符", same_text: "与近期消息重复", similar_text: "与近期消息相似", same_topic: "重复近期话题",
     outreach_waiting_for_reply: "已有主动消息，等对方回复", social_answered: "打趣已接过，没有新话题",
     stale_generation: "生成期间对话状态变了", empty_generation: "没有可发送的正文",
     sleeping: "进入睡眠免打扰", cancelled: "本轮已取消", error: "处理异常",
+    meal_window_changed: "饭点时段已变或错过，结束本次检查",
+    habit_not_grounded: "生成内容与本餐或已确认的情况不符",
+    short_rest: "你说想再睡一会，普通主动消息暂缓",
   };
   const reviewChecks = {
     blocked_unknown_label:"模型使用了不认识的发送标签",
     blocked_body_boundary:"无法安全分开自检说明和聊天正文",
     blocked_joined_header:"发送标签和正文写在了同一行",
     blocked_header_missing:"找不到完整的开头标签",
+    quiet_request:"你说想静静，先不打扰", recent_intent:"上一条已经问过在做什么，避免换词再问",
     recent_line: "近一周发过相同的句子，这次不重复发", disliked_gesture: "避开明确说过不喜欢的互动",
-    reply_pressure: "去掉催促回复的内容", unconfirmed_sleep_duration: "没有确认补睡时长",
-    unconfirmed_proposal: "提议尚未确认，不追问决定",
-    unconfirmed_hair: "近期没有头发仍湿的依据",
-    command_tail: "去掉多余的命令式收尾",
-    same_topic: "近期已提过相同话题",
-    unconfirmed_idle_guess: "不猜测对方未回复的原因",
-    unsolicited_sleep_nudge: "未确认对方仍醒着",
-    repeated_wake_opening: "避免重复起床话题", comfort_mismatch: "倾诉后移除索取安慰或承诺的内容", unsupported_promise: "共同约定缺少依据",
+    unconfirmed_proposal: "未确认的提议，不追问结论",
+    comfort_mismatch: "倾诉后移除索取安慰或承诺的内容", unsupported_promise: "共同约定缺少依据",
     closed_dessert: "甜点已结束或没有待补依据", orphan_followup: "前文已移除，后句指代不明",
-    review_metadata_removed: "已分离自检标签和发送正文", review_metadata_blocked: "自检格式有误，已拦截",
     draft_removed: "已去掉草稿", draft_blocked: "整条草稿已拦截", answered_echo: "已去掉重复的接话",
+    review_metadata_removed: "自检说明已与发送正文分开", review_metadata_blocked: "自检格式有误，已拦截",
     reply_received: "你已经回过，去掉「没理我」", no_reply_unverified: "没有记录能证明未回复",
+    command_tail: "去掉多余的命令式收尾",
+    interaction_commentary: "去掉对上一轮用意或效果的评述",
+    unconfirmed_hair: "近期没有头发仍湿的依据",
+    reply_pressure: "去掉对未回复的催促", unconfirmed_idle_guess: "去掉没有依据的天气或未回复原因",
     unconfirmed_meal_pressure: "没有确认一起吃饭，去掉催促", unconfirmed_schedule: "没有确认时间或同意，去掉倒计时或承诺",
     same_reply: "已去掉同一条里的重复句", unconfirmed_presence: "所在位置未确认", unconfirmed_bath: "洗澡状态未确认",
     unconfirmed_wash_progress: "没确认开始洗漱，去掉进度追问",
@@ -354,19 +563,46 @@
     closed_meal_followup: "你已说这顿吃完，去掉重复追问",
     meal_already_assigned: "本餐已有分工，去掉重复追问",
     timed_sleep_pending: "还没到约好的催睡时间",
+    unconfirmed_sleep_duration: "睡眠时长未确认", unsolicited_sleep_nudge: "没有当前睡眠话题，去掉催睡",
     unconfirmed_dessert: "甜点状态未确认", unconfirmed_inventory: "物品状态未确认", unconfirmed_experience: "经历未确认",
     unsupported_followup: "后一句依赖已删掉的前提", unsupported_plan: "安排未确认",
     unconfirmed_catch_up: "较早的对话不能确认当前场景",
+    meal_topic_paused: "对方想先放下这顿饭，已去掉相关追问",
+    topic_deferred: "对方想晚些再聊，已去掉相关追问",
+    unconfirmed_interaction: "去掉未确认的接触或替对方写的反应",
+    closed_wash_followup: "你已经说洗完了，已去掉洗澡进度追问",
+    repeated_wake_opening: "已道过早安或问过是否醒着，已去掉同类开场",
   };
   const reviewBasis = {
     RECENT: "最近的对话可以接着聊", RECALL: "想起之前聊过的事", APPOINTMENT: "有已确认的约定可接",
-    NO_TOPIC: "没有具体话题", ANSWERED: "刚才的话已经接过",
+    NO_TOPIC: "没有具体话题", ANSWERED: "刚才的话已经接过", TOGETHER: "确实在一起", MEAL: "到了习惯饭点",
   };
-  const reviewIntent = { QUESTION: "想问一句新的", CONTINUE: "想顺着聊一句", GREET: "想按自己的口吻打个招呼", WAIT: "想先等一等" };
+  const reviewIntent = {
+    QUESTION: "想问一句新的", CONTINUE: "想顺着聊一句", GREET: "想按自己的口吻打个招呼", WAIT: "想先等一等",
+    GESTURE: "想做个文字里的小动作", TEASE: "想打趣一句", SUGGEST: "想提个小主意", NUDGE: "想轻轻提醒一句",
+    REMARK: "想随口说一句",
+  };
+  const reviewPersona = { loaded: "人格已加载", disabled: "本会话关闭了人格", unavailable: "本轮未读取到人格" };
+  const reviewVoice = { recent_voice: "参考近期口吻", persona_cadence: "参考人格的语气词频率", recent_opening: "参考上一轮开场" };
+  reviewVoice.preferred_address = "沿用你明确选的称呼";
 
+  let reviewRequest=0;
   async function loadReview() {
-    const data = await api("GET", "proactive-review");
-    const items = data.items || [];
+    const seq=++reviewRequest;
+    const data=await api("GET","proactive-review");
+    if(seq!==reviewRequest) return;
+    state.reviews=data.items||[];
+    if(state.tab==="review") renderReviews();
+  }
+  $("#review-umo").addEventListener("change",renderReviews);
+  function openReview(at) {
+    const row=$$("#review-list details").find(v=>v.dataset.time===at);
+    if(row){row.open=true;row.scrollIntoView({block:"start"});}
+  }
+  function renderReviews(){
+    const umo=$("#review-umo").value;
+    const items=(state.reviews||[]).filter(i=>i.umo===umo);
+    const expanded=new Set($$("#review-list details[open]").filter(n=>n.dataset.owner===umo).map(n=>n.dataset.time));
     $("#review-list").innerHTML = items.length ? items.map((item) => {
       const time = new Date(item.at * 1000).toLocaleString("zh-CN", { hour12: false, timeZone:"Asia/Hong_Kong" });
       const sent = item.delivered_segments, planned = item.planned_segments;
@@ -376,29 +612,202 @@
       const status = sent ? (sent === planned ? "已发送" : "部分发送") : (planned ? "未送达" : "未发送");
       const route = ({
         greeting: "旧版本地问候", topic: "接近期话题", catch_up: "接之前聊过的事", persona_greeting: "角色问候",
+        together: "相处中想来互动", meal_habit: "习惯饭点", short_rest: "短暂休息",
       })[item.route] || "本地判断";
-      const details = (item.checks || []).map((key) => reviewChecks[key]).filter(Boolean);
+      const checks = item.checks || [];
+      const reason = item.reason === "proactive_self_skip" && checks.includes("review_metadata_blocked")
+        ? "review_metadata_blocked" : item.reason;
+      const details = checks.map((key) => reviewChecks[key]).filter(Boolean);
       const [basis, intent] = (item.outline || "").split("/");
       const rationale = item.summary || (reviewBasis[basis] && reviewIntent[intent] ? reviewBasis[basis] + "，" + reviewIntent[intent] + "。" : "");
-      return `<article class="card review-row">
-        <div class="card-head"><h3>${esc(time)}</h3><span class="badge ${sent ? "ok" : "warn"}">${esc(status)}${sent || planned ? ` · ${sent}/${planned} 段` : ""}</span></div>
+      const voice = [item.persona || reviewPersona[item.persona_state], reviewIntent[intent],
+        ...(item.voice_sources || []).map((key) => reviewVoice[key])].filter(Boolean);
+      return `<details class="card review-row" data-owner="${esc(umo)}" data-time="${Number(item.at)}" ${expanded.has(String(item.at))?"open":""}>
+        <summary><time title="${esc(time)}">${hk(item.at).slice(5)}</time><span>${esc(reviewReasons[reason]||route)}</span>
+        <span class="badge ${sent?"ok":"warn"}">${status}${sent||planned?" · "+sent+"/"+planned:""}</span></summary>
         <div class="step">1 · 当时知道什么</div>
         ${evidenceView(item.evidence)}
         <div class="step">2 · 打算怎么聊</div>
         <div class="note">${esc(route)} · ${esc(reviewModel[item.model] || "未分类")}</div>
+        ${voice.length ? `<div class="note">${esc(voice.join(" · "))}</div>` : ""}
         ${rationale ? `<p class="review-summary"><strong>生成时的简述：</strong>${esc(rationale)}</p>` : ""}
         <div class="step">3 · 最后怎么处理</div>
-        <div class="note">程序核对：${esc(reviewReasons[item.checks?.includes("review_metadata_blocked") ? "review_metadata_blocked" : item.reason] || "已结束")}</div>
+        <div class="note">程序核对：${esc(reviewReasons[reason] || "已结束")}</div>
         ${segmentSteps.length ? `<div class="note">${esc(segmentSteps.join(" → "))}</div>` : ""}
         ${details.length ? `<ul>${details.map((detail) => `<li>${esc(detail)}</li>`).join("")}</ul>` : ""}
-      </article>`;
+      </details>`;
     }).join("") : '<div class="card note">还没有自检记录。下一次普通主动尝试后会在这里显示。</div>';
   }
+
+  let habitsRequest = 0;
+  const tones = {quiet:"想静静",rest:"有些累",comfort:"想被安慰",play:"想玩闹"};
+  const paces = {often:"这个时间常聊天",rare:"这个时间较少聊天",quiet:"暂时不打扰"};
+  const profileButton = (action,key,title,active=false) =>
+    `<button type="button" class="btn sm ghost" data-profile="${action}" data-key="${esc(key)}"${active?' aria-pressed="true"':""}>${esc(title)}</button>`;
+  function renderProfile(data) {
+    const host = $("#profile");
+    const p = data.profile;
+    host.classList.toggle("hidden", !p);
+    if (!p) return;
+    const u = p.usage;
+    const token = u.usage_reported ? ((u.input_cached||0)+(u.input_other||0)+(u.output||0)).toLocaleString() + " token（" +u.usage_reported+" 次有用量）" : "暂无用量回报";
+    const b = profileButton;
+    const modes = [["basic","本地"],["smart","智能"],["deep","深入"]];
+    const entries = p.items.map(i => {
+      const status = i.vote==="avoid"?"避开":i.vote==="like"?"喜欢":i.pinned?"已固定":i.days>=3 && i.month?"可参考":"学习中";
+      return `<details class="trait"><summary>${esc(i.name)}<small>${status} · ${i.days} 天</small></summary>
+        <p class="note">近一周 ${i.week} 天 · 近 30 天 ${i.month} 天 · 近 90 天 ${i.days} 天${i.last ? " · 最近 " + esc(i.last) : ""}</p>
+        <div class="row wrap gap8">${b("like",i.key,"喜欢",i.vote==="like")}${b("avoid",i.key,"避开",i.vote==="avoid")}${b("auto",i.key,"自动",!i.vote)}${b(i.pinned?"unpin":"pin",i.key,i.pinned?"取消固定":"固定",i.pinned)}${b("forget",i.key,"忘记")}</div>
+      </details>`;
+    }).join("");
+    const clocks = p.clocks.map(i => {
+      const d=p.durations.find(v=>v.name===i.name);
+      return `<div class="routine"><div><b>${esc(i.name)} · ${esc(i.time||"还在学习")}</b>
+        <div class="note">${i.days} 天记录 · 最近 ${esc(i.last)}${d?.minutes?" · 约 "+d.minutes+" 分钟":""}</div></div>${b("forget_clock",i.key,"忘记")}</div>`;
+    }).join("");
+    const durations=p.durations.filter(d=>!p.clocks.some(c=>c.name===d.name));
+    const more=durations.map(d=>`<div class="routine"><div><b>${esc(d.name)} · ${d.minutes?"约 "+d.minutes+" 分钟":"还在学习"}</b>
+      <div class="note">${d.declared?"你说过的时长":d.days+" 天记录"}</div></div></div>`).join("");
+    const opened=new Set($$("#profile > details[open]").map(n=>n.id));
+    host.innerHTML = `<details id="learn-options" class="card fold learning">
+      <summary>学习方式 <small>${p.enabled?({basic:"本地",smart:"智能",deep:"深入"}[p.mode]):"已暂停"}</small></summary>
+      <div class="row wrap gap8">${modes.map(([k,name])=>b("mode",k,name,k===p.mode)).join("")}</div>
+      <p class="note">${{basic:"只在本地统计，不额外请求模型。",smart:"每天最多复核一次。",deep:"每天最多复核三次，两次至少间隔 4 小时。"}[p.mode]}${p.mode!=="basic"?"首次最多回看近 14 天的 3000 条记录，之后只学新消息。证据有变化时，可将筛选过的脱敏短片段和天数交给模型复核，仍可能包含生活细节。":""}</p>
+      <details><summary>今天已复核 ${p.used} 次</summary><p class="note">所有会话的习惯复核累计 ${u.requests||0} 次 · ${token}</p></details>
+      <div class="routine"><div><b>${esc(paces[p.pace]||"还在了解作息")}</b><p class="note">近 30 天有 ${p.samples} 天聊过。默认只观察，可允许普通聊天在频率范围内稍早或稍晚。</p></div>${b("adapt",p.adapt?"off":"on",p.adapt?"已启用微调":"允许微调",p.adapt)}</div>
+      ${p.tone?`<div class="routine">暂时 · ${esc(tones[p.tone])}${b("tone","clear","清除")}</div>`:""}
+      </details>
+      <details id="preferences" class="card fold"><summary>相处习惯 <small>${p.items.length} 项</small></summary><p class="note">点开看依据。喜欢、避开和忘记会立即生效。</p>${entries||"<p>还在了解你，正常聊天就好。</p>"}</details>
+      <details id="daily" class="card fold"><summary>日常节奏 <small>${p.clocks.length+durations.length} 项</small></summary><p class="note">按香港时间估计，活动时长参考近 45 天。习惯不会改变当前状态。</p>${clocks+more||"<p>等你明确说过开始时间再记录。</p>"}</details>
+      <details class="card fold" id="discoveries"><summary>自主发现 <small>${(p.discoveries||[]).length} 项</small></summary>
+      <p class="note">近 45 天至少 3 天、明确反馈中至少六成支持，且比其他时候更常见，复核后才会自动参考。只在当前情境吻合时使用。</p>
+      ${(p.discoveries||[]).map(i=>`<details class="trait"><summary>${esc(i.scene)} · ${esc(i.name)}<small>${esc(p.enabled?i.state:"已暂停")}</small></summary>
+        <p class="note">有明确反馈的 ${i.total} 天中，${i.days} 天喜欢。其他情境出现 ${i.outside} 天。${i.last?"最近反馈 "+esc(i.last):""}</p>
+        <div class="row wrap gap8">${i.key.startsWith("·")?"":b("scene_like",i.key,"喜欢",i.state==="已确认")+b("scene_avoid",i.key,"避开",i.state==="已避开")}${b("scene_auto",i.key,"恢复自动")}${b("forget_scene",i.key,"忘记")}</div>
+      </details>`).join("")||'<p class="muted">还没有找到明确的情境偏好。</p>'}</details>
+      <details id="notes" class="card fold"><summary>顺便记下的事 <small>${p.notes.length} 项</small></summary><p class="note">只在当天自然聊到一次。需要准时提醒时，选好时间再点「设为约定」。</p>
+      ${p.notes.map(i=>`<div class="routine"><b>${esc(i.day)} · ${esc(i.key)}${i.mentioned?" · 已提过":""}</b><div class="row wrap gap8"><input class="input" type="time" aria-label="提醒时间">${b("remind",i.key,"设为约定")}${b("forget_note",i.key,"忘记")}</div></div>`).join("")}</details>
+      <details id="manage-learning" class="card fold"><summary>管理学习记录</summary><p class="note">清除本会话相处偏好、作息统计和临时事项。三餐设置、正式约定、发送去重及用量保留。</p>${b("clear","all","清除学习记录")}</details>`;
+    $$("#profile > details").forEach(n=>n.open=opened.has(n.id));
+  }
+  $("#profile").addEventListener("click",ev=>{
+    const el=ev.target.closest("[data-profile]");
+    if (!el) return;
+    const action=el.dataset.profile;
+    const profile={action,key:el.dataset.key};
+    if ((action.startsWith("forget")||action==="clear")&&!confirm("确定删除这些学习记录吗？")) return;
+    if (action==="remind") {
+      profile.time=el.closest(".routine").querySelector("input").value;
+      if (!profile.time) return toast("请先选择提醒时间","err");
+      if (!confirm("按香港时间 "+profile.time+" 提醒「"+profile.key+"」？")) return;
+    }
+    const umo=$("#habits-umo").value, seq=++habitsRequest;
+    withBusy(el,async()=>{
+      const data=await api("POST","habits/save",{umo,patch:{profile}});
+      if (seq!==habitsRequest || umo!==$("#habits-umo").value) return;
+      const open=Array.from($("#profile").querySelectorAll("details[open]")).map(d=>d.querySelector("[data-key]")?.dataset.key);
+      renderProfile(data);
+      $("#profile").querySelectorAll(".trait").forEach(d=>{d.open=open.includes(d.querySelector("[data-key]").dataset.key);});
+      toast(action==="remind"?"约定已登记":"习惯已更新","ok");
+      if (action==="remind") await refreshAll();
+    }).catch(showErr);
+  });
+
+  function renderHabits(data) {
+    const form=$("#habits-form");
+    if(form.dataset.owner!==$("#habits-umo").value) {
+      $("#profile").replaceChildren();
+      $("#meal-details").open=false;
+    }
+    form.dataset.owner=$("#habits-umo").value;
+    renderProfile(data);
+    const labels = { gesture: "亲昵小动作", tease: "打趣", smalltalk: "随口搭话" };
+    $("#habits-style").checked = data.style_enabled;
+    $("#habits-style-info").textContent = Object.keys(labels).map((key) => {
+      const vote = data.style_feedback[key];
+      return `${labels[key]} · ${vote === undefined ? `${data.style_days[key] || 0} 天有记录` : vote ? "明确喜欢" : "明确不喜欢"}`;
+    }).join("　");
+    $("#habits-meals").innerHTML = data.meals.map((meal) => {
+      const suggested = meal.suggestion.length
+        ? meal.suggestion.join("–") + (meal.suggestion_source === "declared" ? "（你说过的习惯）" : "")
+        : "还在学习";
+      const today = meal.pause_today || meal.today_state === "pause" ? "暂停" :
+        ["start", "done"].includes(meal.today_state) ? "已开吃或吃过" :
+        meal.today_appointment ? "已有约定" :
+        meal.today_attempt === "sent" ? "已提醒" :
+        meal.today_attempt ? "已检查本餐" : meal.today_window.length ? meal.today_window.join("–") + " · 本次不提前" : "按常规";
+      const next = meal.next_at ? new Date(meal.next_at).toLocaleString("zh-CN", {
+        timeZone: "Asia/Hong_Kong", hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+      }) : "暂无";
+      const manual = meal.mode === "manual";
+      return `<article class="card" data-meal="${esc(meal.key)}">
+        <div class="card-head"><h3>${esc(meal.name)}</h3><span class="muted">${esc(meal.sample_days)} 个样本日</span></div>
+        <p class="note">建议 ${esc(suggested)}<br>今天 ${esc(today)}<br>下一次预计 ${esc(next)}</p>
+        <label class="row gap8"><input type="checkbox" name="enabled" ${meal.enabled ? "checked" : ""}>开启本餐提醒</label>
+        <label class="row wrap gap8">时段 <select class="input grow" name="mode">
+          <option value="learned" ${manual ? "" : "selected"}>跟随建议</option>
+          <option value="manual" ${manual ? "selected" : ""}>手动</option>
+        </select></label>
+        <div class="row wrap gap8 ${manual ? "" : "hidden"}" data-meal-clock>
+          <label>从 <input class="input" type="time" name="start" value="${esc(meal.start)}" ${manual ? "required" : ""}></label>
+          <label>到 <input class="input" type="time" name="end" value="${esc(meal.end)}" ${manual ? "required" : ""}></label>
+        </div>
+        <label class="row wrap gap8">提前 <input class="input" type="number" name="lead_minutes" min="0" max="30"
+                 value="${esc(meal.lead_minutes)}" required> 分钟</label>
+        <label class="row gap8"><input type="checkbox" name="pause_today" ${meal.pause_today ? "checked" : ""}>暂停今天</label>
+      </article>`;
+    }).join("");
+    rememberBase(mealKey(),form);
+    updateButtons();
+    form.classList.remove("hidden");
+  }
+
+  async function loadHabits() {
+    const seq = ++habitsRequest;
+    const umo = $("#habits-umo").value;
+    $("#profile").classList.add("hidden");
+    $("#habits-form").classList.add("hidden");
+    if (!umo) return;
+    const data = await api("GET", "habits", { umo });
+    if (seq === habitsRequest && umo===$("#habits-umo").value) renderHabits(data);
+  }
+
+  $("#habits-umo").addEventListener("change", () => loadHabits().catch(showErr));
+  $("#habits-meals").addEventListener("change", (ev) => {
+    if (ev.target.name !== "mode") return;
+    const visible = ev.target.value === "manual";
+    const clock = ev.target.closest("[data-meal]").querySelector("[data-meal-clock]");
+    clock.classList.toggle("hidden", !visible);
+    clock.querySelectorAll("input").forEach((input) => { input.required = visible; });
+  });
+  $("#habits-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const umo = $("#habits-umo").value;
+    if(!umo || ev.target.dataset.owner!==umo || !drafts.has(mealKey())) return;
+    const meals = Object.fromEntries($$("#habits-meals [data-meal]").map((row) => {
+      const field = (name) => row.querySelector(`[name="${name}"]`);
+      const mode = field("mode").value;
+      return [row.dataset.meal, { enabled: field("enabled").checked, mode,
+        start: mode === "manual" ? field("start").value : "",
+        end: mode === "manual" ? field("end").value : "",
+        lead_minutes: Number(field("lead_minutes").value), pause_today: field("pause_today").checked }];
+    }));
+    const seq = ++habitsRequest;
+    const sentDraft=drafts.get(mealKey());
+    withBusy($("#habits-save"), async () => {
+      const patch = { meals, style_enabled: $("#habits-style").checked };
+      const data = await api("POST", "habits/save", { umo, patch });
+      if(sentDraft===drafts.get("meal:"+umo)) drafts.delete("meal:"+umo);
+      if(seq===habitsRequest) renderHabits(data);
+      toast("相处与饭点已保存", "ok");
+    }).catch(showErr);
+  });
 
   function renderTasks() {
     const t = state.tasks;
     if (!t) return;
-    // 重渲染前把折叠状态记下来，否则 12 秒一刷新就会被合上
+    const expanded=new Map($$("#task-list .task").map(box=>[box.dataset.owner,
+      [box.open,...$$("details",box).map(el=>el.open)]]));
     $$("#task-list details[data-log-umo]").forEach((el) => {
       if (el.open) state.logOpen.add(el.dataset.logUmo);
       else state.logOpen.delete(el.dataset.logUmo);
@@ -445,7 +854,13 @@
         if (!s || !s.state) return "—";
         if (s.state === "sleeping") return `睡眠免打扰 · 到 ${L.fmtClock(s.wake_at)}`;
         if (s.state === "waiting") {
-          if (s.explicit_clock && s.remind_local) return `定点催睡 · ${s.remind_local}`;
+          if (s.explicit_clock && s.remind_at) {
+            const at = new Date(s.remind_at * 1000).toLocaleString("zh-CN", {
+              timeZone: "Asia/Hong_Kong", month: "2-digit", day: "2-digit",
+              hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+            });
+            return `定点催睡 · ${at}`;
+          }
           return s.remind_at ? `待睡 · ${L.fmtClock(s.remind_at)} 提醒` : "待睡等待";
         }
         if (s.state === "reminded") {
@@ -498,11 +913,12 @@
       const reasonNames = {
         explicit_delay: "指定等待时间", restored_schedule: "恢复原排程",
         event_window: "压入事件剩余时间", event_sample: "事件窗口内采样",
-        sample: "按频率采样", sleep_alignment: "对齐睡眠提醒", timed_sleep: "对齐定点催睡",
+        habit_pace: "按近期聊天时段微调", sample: "按频率采样", sleep_alignment: "对齐睡眠提醒", timed_sleep: "对齐定点催睡",
         appointment: "约定优先调整", minimum_delay: "最短等待一分钟",
         stopped: "运行器已停止", sleeping: "睡眠免打扰",
         bot_reply_gap: "正常回复后推迟主动消息", event_restore: "事件插队后恢复原排程",
-        event_resample: "事件结束后按上限重抽",
+        habit_meal: "已启用的习惯饭点", short_rest: "用户说想再睡一会",
+        event_resample: "事件结束后按上限重抽", event_followup_wait: "本次活动已跟进，等待新的进展",
         unanswered_limit: "未回复达到上限", promise_wakeup: "暂停闲聊，等待约定或催睡",
         appointment_deferred: "约定顺延至起床后"
       };
@@ -519,11 +935,11 @@
           <div class="stack gap8">${logRows}</div>
         </details>`;
       return `
-      <div class="task">
-        <div class="task-head">
+      <details class="task" data-owner="${esc(it.umo)}">
+        <summary class="task-head">
           <div class="task-name" title="${esc(it.umo)}">${esc(it.umo)}</div>
           <span class="badge ${phase[1]}">${phase[0]}</span>
-        </div>
+        </summary>
         <div class="kv">
           <div><div class="k">下次检查</div><div class="v" title="${esc(nextClock ? "预计 " + nextClock : "还没有排程")}">${esc(next)}</div></div>
           <div><div class="k">未回复</div><div class="v" title="已连续未回复 / 设定的上限，达到上限会暂停主动消息">${esc(it.unanswered)}/${esc(limit)}</div></div>
@@ -541,17 +957,25 @@
         </div>
         <div class="task-actions">
           <button class="btn sm ghost" data-act="task" data-op="preview" data-umo="${esc(it.umo)}">生成预览</button>
+        </div>
+        <details class="task-log"><summary>管理与发送</summary>
+        <div class="task-actions">
           <button class="btn sm" data-act="task" data-op="send" data-umo="${esc(it.umo)}">立即发送</button>
           <button class="btn sm ghost" data-act="task" data-op="resched" data-umo="${esc(it.umo)}">重新排程</button>
           <button class="btn sm ghost" data-act="task" data-op="reset" data-umo="${esc(it.umo)}">重置计数</button>
           <button class="btn sm ghost" data-act="task" data-op="clear-event" data-umo="${esc(it.umo)}">结束活动</button>
           <button class="btn sm ghost" data-act="task" data-op="clear-sleep" data-umo="${esc(it.umo)}">清除睡眠</button>
           <button class="btn sm ghost" data-act="task" data-op="clear-appointment" data-umo="${esc(it.umo)}">清除约定</button>
-        </div>
+        </div></details>
         ${scheduleBlock}
         ${logBlock}
-      </div>`;
+      </details>`;
     }).join("");
+    $$("#task-list .task").forEach(box=>{
+      const open=expanded.get(box.dataset.owner)||[t.sessions.length===1];
+      box.open=open[0];
+      $$("details",box).forEach((el,i)=>el.open=!!open[i+1]);
+    });
   }
 
   // ---------------------------------------------------------------- 渲染：概率
@@ -626,7 +1050,11 @@
         const pin = document.createElement("div");
         pin.className = "pin";
         pin.style.left = at + "%";
-        pin.dataset.label = "已排程";
+        const label = document.createElement("span");
+        label.className = "pin-label";
+        label.textContent = "已排程";
+        if (at > 50) pin.classList.add("pin-end");
+        pin.appendChild(label);
         chartEl.appendChild(pin);
       }
     }
@@ -777,10 +1205,11 @@
     }, PREVIEW_MIN_GAP - gap);
   }
 
-  // 预览用的 patch：排程/加权 与 睡眠两处未保存的值都带上，
-  // 这样拖完权重再拖睡眠滑块，不会把前一次的预览结果冲掉。
+  // 只预览本页字段，和保存范围保持一致。
   function previewPatch() {
-    const patch = collectTunePatch().patch || {};
+    if(currentPage==="prob") return collectTunePatch().patch;
+    const patch={};
+    if(currentPage!=="sleep") return patch;
     SLEEP_CONTAINERS.forEach((sel) => {
       const box = $(sel);
       if (!box) return;
@@ -839,17 +1268,11 @@
   }
 
   function resetPreview() {
-    clearTimeout(previewTimer);
-    clearTimeout(sleepPreviewTimer);
-    previewTimer = null;
-    sleepPreviewTimer = null;
-    state.probPreview = null;
-    renderProbTune();  // 表单值退回已保存的配置
-    renderProbSleep();
-    renderProbability();
-    updatePreviewUI();
-    toast("已还原到已保存的设置", "ok");
+    clearTimeout(previewTimer); clearTimeout(sleepPreviewTimer);
+    previewTimer=sleepPreviewTimer=null;
+    discardPage();
   }
+
 
   // 概率页的「调节」区：排程、加权采样分成两张卡，复用 schema 渲染，可编辑保存
   const TUNE_GROUPS = [
@@ -978,6 +1401,7 @@
     setField("custom_engine", "tail_floor_weight", p.floor);
     setField("custom_engine", "tail_decay_power", p.decay);
     highlightPreset(key);
+    changed("prob");
     schedulePreview();
   }
 
@@ -1190,7 +1614,7 @@
     }
 
     if (meta.slider) {
-      const step = meta.slider.step || (meta.type === "int" ? 1 : 0.05);
+      const step = meta.type === "int" ? 1 : (meta.slider.step || 0.05);
       const id = fieldId(section, path);
       const fmtMin = meta.slider.min;
       const fmtMax = meta.slider.max;
@@ -1201,10 +1625,10 @@
                value="${esc(value)}" data-sync="${id}">
         <span class="range-end">${esc(fmtMax)}</span>
         <input class="input num" id="${id}" type="number" min="${meta.slider.min}" max="${meta.slider.max}"
-               step="${step}" ${common} data-type="${meta.type}" value="${esc(value)}">
+               step="${meta.type==="int"?1:"any"}" ${common} data-type="${meta.type}" value="${esc(value)}">
       </div>`;
     } else if (meta.type === "int" || meta.type === "float") {
-      inner = `<input class="input" type="number" step="${meta.type === "int" ? 1 : 0.05}"
+      inner = `<input class="input" type="number" step="${meta.type === "int" ? 1 : "any"}"
         ${common} data-type="${meta.type}" value="${esc(value)}">`;
     } else if (meta.type === "list") {
       wide = true;
@@ -1340,7 +1764,19 @@
         </div>
       </div>`);
 
-    $("#config-root").innerHTML = cards.join("");
+    const keys=["basic","context","tokens","appointments","segments","event","judge","panel"];
+    if(rest.length) keys.push("other");
+    keys.push("prompts");
+    $("#config-root").innerHTML=cards.map((html,i)=>`<div data-page="${keys[i]}" hidden>${html}</div>`).join("");
+    renderProbTune(); renderProbSleep(); renderProbAway(); renderProbReturnSoon();
+    for(const box of $$("[data-page]")) {
+      if(!["rules","prompts"].includes(box.dataset.page)) rememberBase(box.dataset.page,box);
+    }
+    renderPresets();
+    renderIndex();
+    showPage(currentPage,false);
+    $('[data-act="rhythm-toggle"]').textContent=c.custom_engine?.learn_rhythm===false?"继续学习":"暂停学习";
+    pageBox("prompts").inert=true;
     updateUpcoming();
     describeReminders();
 
@@ -1350,21 +1786,27 @@
     });
     applyConditions();
     loadOverrides();
+    if(currentPage==="rules") loadRules();
+    else state.rules=null;
   }
 
+  let overrideSeq=0, ruleSeq=0;
   async function loadOverrides() {
+    const seq=++overrideSeq;
     try {
       const data = await api("GET", "overrides");
-      state.overrides = data;
+      if(seq!==overrideSeq)return;
+      state.overrides=data;
       const ov = data.overrides || {};
       const dfl = data.defaults || {};
       // 未自定义时显示内置默认内容（可读可改），保存后即为覆盖值
       $("#ov-classify").value = ov.classify_sys_prompt || dfl.classify_sys_prompt || "";
       $("#ov-reminder").value = ov.reminder_hint || dfl.reminder_hint || "";
       $("#ov-appointment").value = ov.appointment_hint || dfl.appointment_hint || "";
-    } catch (e) {
-      // 接口不可用时静默，不影响其它配置
-    }
+      rememberBase("prompts",pageBox("prompts"));
+      pageBox("prompts").inert=false;
+      updateButtons();
+    } catch(e) { state.overrides=null; showErr(e); }
   }
 
   async function saveOverrides(btn) {
@@ -1379,7 +1821,11 @@
           appointment_hint: appointment,
         },
       });
-      toast("提示词已保存，立即生效", "ok");
+      if(classify===$("#ov-classify").value&&reminder===$("#ov-reminder").value&&appointment===$("#ov-appointment").value) {
+        drafts.delete("prompts");
+        rememberBase("prompts",pageBox("prompts"));updateButtons();
+      }
+      toast("提示词已保存，立即生效","ok");
     }).catch(showErr);
   }
 
@@ -1397,16 +1843,22 @@
   async function loadRules() {
     const source = $("#rules-source");
     const list = $("#rules-list");
-    if (!source || !list) return; // 事件规则已移到概率页，配置页不再渲染
+    if (!source || !list) return;
+    const seq=++ruleSeq;
+    pageBox("rules").inert=true;
     try {
       const data = await api("GET", "rules");
-      state.rules = data;
+      if(seq!==ruleSeq)return;
+      state.rules=data;
       source.textContent = data.source === "config"
         ? "来源：插件配置（保存后需重载）"
         : "来源：event_rules.json（保存后热生效）";
       list.innerHTML = (data.rules || []).map((r, i) => ruleRow(r, i)).join("");
-    } catch (e) {
-      list.innerHTML = `<div class="muted">${esc(e.message)}</div>`;
+      rememberBase("rules",pageBox("rules"));
+      pageBox("rules").inert=false;updateButtons();
+    } catch(e) {
+      if(seq!==ruleSeq)return;
+      state.rules=null;list.textContent=e.message;
     }
   }
 
@@ -1501,7 +1953,8 @@
     await withBusy(btn, async () => {
       if (op === "preview") return quickAction("preview", umo, null);
       if (op === "send") {
-        const r = await api("POST", "fire", { umo });
+        if(!confirm("将立即向 "+L.shortUmo(umo)+" 发送真实消息，继续吗？"))return;
+        const r=await api("POST","fire",{umo});
         deliveryToast(r);
       } else if (op === "resched") {
         const r = await api("POST", "reschedule", { umo });
@@ -1555,7 +2008,8 @@
         renderHeader();
         toast("重载完成", "ok");
         await refreshAll();
-        return;
+        $("#reload-note").hidden=true;
+        return true;
       } catch (_) { /* 重载期间连接会断，继续等 */ }
     }
     toast("20 秒内未恢复，请到 AstrBot 插件列表手动重载", "err");
@@ -1568,10 +2022,12 @@
     return (label ? label.textContent : el.dataset.path || "").trim();
   }
 
-  function collectPatch(root) {
+  function collectPatch(root,onlyChanged=false) {
     const patch = {};
     const clamped = [];
-    $$("[data-section][data-path]", root).forEach((el) => {
+    const prior=onlyChanged?baseline.get(root.dataset.page):null;
+    $$("[data-section][data-path]", root).forEach((el,i) => {
+      if(prior && prior[i]===valueOf(el))return;
       const section = el.dataset.section;
       const path = el.dataset.path;
       let value;
@@ -1608,38 +2064,51 @@
     return "";
   }
 
-  async function saveConfig(btn, thenReload) {
-    await withBusy(btn, async () => {
-      const { patch, clamped } = collectPatch();
-      const bad = scheduleError(patch);
-      if (bad) { toast(bad, "err"); return; }
-      // 规则可能是在「概率」页改的，这里也一起判断，别默默丢掉
-      const { rules, fixed: rulesFixed } = collectRules();
-      const rulesChanged = rules.length > 0 && rulesDirty(rules);
-      const r = await api("POST", "config/save", { patch });
-      if (!r.saved && !rulesChanged) { toast("没有改动"); return; }
-      const fixed = clamped.concat(r.clamped || []);
-      if (fixed.length) toast("已按范围修正：" + fixed.join("、"), "err");
-      if (r.saved) toast(`已保存 ${r.changed.length} 项`, "ok");
-      let rulesNeedReload = false;
-      if (rulesChanged) {
-        const rr = await api("POST", "rules/save", { rules });
-        rulesNeedReload = !!rr.need_reload;
-        if (rulesFixed) toast(`${rulesFixed} 条规则的有效分钟/加成超出范围，已按边界保存`, "err");
-        toast(rulesNeedReload ? "事件规则已保存，重载后生效" : "事件规则已保存", "ok");
-        await loadRules();
-      }
-      if (thenReload || r.need_reload || rulesNeedReload) {
-        if (thenReload) await doReload();
-        else toast("有改动需要重载插件才会生效，可点「保存并重载」");
-      }
-      state.config = await api("GET", "config");
-      renderConfig();
-      await refreshStatus();
-    }).catch(showErr);
+  // Each settings page owns its patch. Never submit fields from a hidden sibling.
+  async function savePage(btn,thenReload=false) {
+    const key=currentPage, box=pageBox(key), target=probUmo();
+    if(saving||!box||box.inert||!drafts.has(key)) return;
+    const fields=controls(box);
+    const prior=baseline.get(key);
+    const bad=fields.find((el,i)=>(key==="rules"||valueOf(el)!==prior?.[i]) && el.type==="number" && (!el.value || !el.validity.valid));
+    if(bad){bad.closest("details")?.setAttribute("open","");bad.focus();toast("请检查数字和允许范围","err");return;}
+    const rules=key==="rules"?collectRules():null;
+    const {patch,clamped}=collectPatch(box,true);
+    const error=key==="prob"?scheduleError(patch):"";
+    if(error) return toast(error,"err");
+    saving=true;
+    box.inert=true;
+    saveMore.disabled=true;
+    try {
+      await withBusy(btn,async()=>{
+        const result=rules ? await api("POST","rules/save",{rules:rules.rules}) :
+          await api("POST","config/save",{patch});
+        drafts.delete(key);
+        baseline.set(key,values(box));
+        updateButtons();
+        if(rules?.fixed||clamped.length) toast("部分数值已按范围调整");
+        toast("已保存"+titles[key],"ok");
+        const reload=thenReload||(result.need_reload&&["prob","presence","sleep","rules"].includes(key));
+        if(result.need_reload||reload) $("#reload-note").hidden=false;
+        if(reload) {
+          try { if(!await doReload()) return; }
+          catch(e) {toast("已保存，重载失败。可点「立即重载」重试。","err");return;}
+        }
+        if(key==="prob" && target && (result.changed||[]).some(k=>/schedule_settings|interval_minutes|unanswered|weighted|weight|decay/.test(k))) {
+          try {
+            const rs=await api("POST","reschedule",{umo:target});
+            toast("已按新参数重新排程："+L.fmtDuration(rs.next_in_seconds)+"后","ok");
+          } catch(e) {toast("频率已保存，重排失败。请点「重新排程」重试。","err");}
+        }
+        try {
+          if(!reload) await refreshAll();
+          else if(key==="prob"&&currentPage==="prob") await loadProbability();
+        } catch(e) {toast("已保存，未能刷新数据，请重新刷新","err");}
+      });
+    } catch(e) { showErr(e); }
+    finally {box.inert=false;saving=false;saveMore.disabled=false;updateButtons();}
   }
 
-  // 从界面读出所有事件规则；fixed 记录有几条的有效分钟/加成被夹回范围
   function collectRules() {
     let fixed = 0;
     const rules = $$(".rule").map((row) => {
@@ -1663,130 +2132,6 @@
       };
     });
     return { rules, fixed };
-  }
-
-  // 只比表单能改的那几个字段，判断规则是不是真的动过（避免每次点保存都触发重载）
-  function rulesSignature(r) {
-    const arr = (v) => Array.isArray(v) ? v : String(v || "").split(",");
-    return JSON.stringify([
-      String(r.name || "").trim(),
-      String(r.label || "").trim(),
-      Number(r.ttl_minutes || 45),
-      Number(r.boost || 3),
-      arr(r.keywords).map((s) => String(s).trim()).filter(Boolean).join("|"),
-      arr(r.stop_keywords).map((s) => String(s).trim()).filter(Boolean).join("|"),
-      String(r.hint || "").trim(),
-    ]);
-  }
-
-  function rulesDirty(rules) {
-    const base = ((state.rules && state.rules.rules) || []);
-    if (base.length !== rules.length) return true;
-    return rules.map(rulesSignature).join("\n") !== base.map(rulesSignature).join("\n");
-  }
-
-  async function saveRules(btn) {
-    await withBusy(btn, async () => {
-      const { rules, fixed } = collectRules();
-      const r = await api("POST", "rules/save", { rules });
-      if (fixed) toast(`${fixed} 条规则的有效分钟/加成超出范围，已按边界保存`, "err");
-      toast(r.need_reload ? "规则已保存，重载后生效" : "规则已保存并热加载", "ok");
-      if (r.need_reload) toast("点「保存并重载」让它生效");
-      await loadRules();
-    }).catch(showErr);
-  }
-
-  // ---------------------------------------------------------------- 概率页内保存
-  // 悬浮按钮一次性保存概率页所有可编辑区（排程/加权采样/在场/快回来/睡觉），
-  // 事件规则单独走 rules/save（因为接口不同）。
-  async function saveProbAll(btn) {
-    await withBusy(btn, async () => {
-      // 合并所有可编辑区的字段为一个 patch（排程/加权是两张卡，先合一次）
-      const tune = collectTunePatch();
-      const patch = tune.patch;
-      const clamped = [...tune.clamped];
-      const containers = ["#prob-away", "#prob-returnsoon",
-        "#sleep-night-controls", "#sleep-nap-controls", "#sleep-wait-controls", "#prob-sleep"];
-      containers.forEach((sel) => {
-        const box = $(sel);
-        if (!box) return;
-        const r = collectPatch(box);
-        Object.keys(r.patch).forEach((sec) => {
-          patch[sec] = patch[sec] || {};
-          Object.assign(patch[sec], r.patch[sec]);
-        });
-        clamped.push(...r.clamped);
-      });
-
-      if (!Object.keys(patch).length) { toast("没有改动", "err"); return; }
-
-      const bad = scheduleError(patch);
-      if (bad) { toast(bad, "err"); return; }
-
-      // 规则单独判断：只改了规则时，配置那边会返回 saved=false，不能就此打住
-      const { rules, fixed: rulesFixed } = collectRules();
-      const rulesChanged = rules.length > 0 && rulesDirty(rules);
-
-      let r = { saved: false, changed: [], need_reload: false, clamped: [] };
-      if (Object.keys(patch).length) {
-        r = await api("POST", "config/save", { patch });
-      }
-      if (!r.saved && !rulesChanged) { toast("没有改动", "err"); return; }
-
-      const fixed = clamped.concat(r.clamped || []);
-      if (fixed.length) toast("已按范围修正：" + fixed.join("、"), "err");
-      if (r.saved) toast(`已保存 ${r.changed.length} 项`, "ok");
-
-      // 事件规则有改动就一并保存（不再依赖配置是否改动）
-      let rulesNeedReload = false;
-      if (rulesChanged) {
-        const rr = await api("POST", "rules/save", { rules });
-        rulesNeedReload = !!rr.need_reload;
-        if (rulesFixed) toast(`${rulesFixed} 条规则的有效分钟/加成超出范围，已按边界保存`, "err");
-        toast(rulesNeedReload ? "事件规则已保存，重载后生效" : "事件规则已保存", "ok");
-        await loadRules();
-      }
-
-      const needReload = r.need_reload || rulesNeedReload;
-      if (needReload) {
-        toast("有改动需要重载插件，正在重载…", "ok");
-        await doReload();
-      }
-
-      // 排程/权重改完必须重排一次：
-      // 计时器里存的是上一次采样的 old 时间点，不重排的话新曲线要等这轮发完才生效；
-      // 而且重载插件走的是 start(keep_if_future=True)，也会保留旧时间点。
-      // 匹配用「包含」而不是前缀，兼容后端返回的两种路径格式。
-      const TUNED_HINTS = [
-        "schedule_settings", "min_interval_minutes", "max_interval_minutes",
-        "max_unanswered_times", "enable_weighted", "weight", "decay",
-      ];
-      const tuned = (r.changed || []).some((c) => TUNED_HINTS.some((k) => c.includes(k)));
-      if (tuned) {
-        try {
-          const umo = probUmo();
-          if (umo) {
-            const rs = await api("POST", "reschedule", { umo });
-            toast(`已按新参数重新排程：${L.fmtDuration(rs.next_in_seconds)}后`, "ok");
-            state.tasks = await api("GET", "tasks");
-            renderTasks();
-          }
-        } catch (e) {
-          toast("重新排程失败：" + ((e && e.message) || "接口无响应"), "err");
-        }
-      }
-
-      state.probPreview = null; // 保存后以真实数据为准
-      clearTimeout(previewTimer);
-      clearTimeout(sleepPreviewTimer);
-      previewTimer = null;
-      sleepPreviewTimer = null;
-      updatePreviewUI();
-      state.config = await api("GET", "config");
-      renderProbSleep(); // 有被夹到边界的值，重渲染一次显示真实结果
-      await loadProbability();
-      await refreshStatus();
-    }).catch(showErr);
   }
 
   async function probResched() {
@@ -1824,37 +2169,71 @@
     }
   });
 
+  const saveMore = $("#save-more"), saveActions = $("#save-actions");
+  function showSaveOptions(open) {
+    saveActions.hidden = !open;
+    saveMore.setAttribute("aria-expanded", String(open));
+  }
+  saveMore.addEventListener("click", () => showSaveOptions(saveActions.hidden));
+  document.addEventListener("keydown", ev => {
+    if (ev.key === "Escape" && !saveActions.hidden) {
+      showSaveOptions(false);
+      saveMore.focus();
+    }
+  });
+  document.addEventListener("focusin", ev => {
+    if (!ev.target.closest(".savebar")) showSaveOptions(false);
+  });
+  document.addEventListener("click", ev => {
+    if (!saveMore.contains(ev.target)) showSaveOptions(false);
+  });
   // ---------------------------------------------------------------- 事件
   document.addEventListener("click", async (ev) => {
+    const open=ev.target.closest("[data-open]");
+    if(open) return enterPage(open.dataset.open);
+    if(ev.target.closest("[data-back]")) {
+      if(history.state?.miniPage===currentPage) history.back();
+      else showPage("");
+      return;
+    }
     const go = ev.target.closest("[data-go]");
     if (go) {
-      if (go.dataset.go === "habits" && $("#habits-umo")) $("#habits-umo").value = $("#ov-umo").value;
-      document.querySelector('[data-tab="' + go.dataset.go + '"]')?.click();
-      if (go.dataset.focus === "appointments") {
-        $("#appointments")?.focus({preventScroll:true});
-        $("#appointments")?.scrollIntoView({block:"start"});
+      const umo=$("#ov-umo").value;
+      if(go.dataset.go==="review") $("#review-umo").value=umo;
+      $('[data-tab="'+go.dataset.go+'"]')?.click();
+      if(go.dataset.focus) enterPage(go.dataset.focus);
+      if(go.dataset.go==="tasks") {
+        const task=$$("#task-list .task").find(n=>n.dataset.owner===umo);
+        if(task) {
+          task.open=true;
+          if(go.dataset.at) $("details[data-log-umo]",task).open=true;
+          task.scrollIntoView({block:"start"});
+        }
       }
-      if (go.dataset.go === "tasks") {
-        const index = sessionList().findIndex(t => t.umo === $("#ov-umo").value);
-        if (index > 0) $$("#task-list .task")[index]?.scrollIntoView({block:"start"});
-      }
+      if(go.dataset.go==="review"&&go.dataset.at) openReview(go.dataset.at);
       return;
     }
     const tab = ev.target.closest("[data-tab]");
     if (tab) {
-      state.tab = tab.dataset.tab;
-      if (state.tab === "tasks") renderTasks();
-      if (state.tab === "config") updateUpcoming();
-      $(".main").scrollTop = 0;
-      $$(".tab").forEach(t => t.setAttribute("aria-current",t === tab ? "page" : "false"));
-      $$(".tab").forEach((t) => t.classList.toggle("active", t === tab));
-      $$(".view").forEach((v) => v.classList.toggle("hidden", v.dataset.view !== state.tab));
-      const fab = $("#prob-fab");
-      if (fab) fab.classList.toggle("hidden", state.tab !== "prob");
-      const git = $("#ov-git");
-      if (git) git.classList.toggle("hidden", state.tab !== "overview");
-      if (state.tab === "prob") loadProbability().catch(showErr);
-      if (state.tab === "review") loadReview().catch(showErr);
+      $("#page-title").textContent = tab.dataset.name;
+      $("#tabs").style.setProperty("--selected", String($$(".tab").indexOf(tab)));
+      const backToIndex=state.tab==="config"&&currentPage;
+      if(history.state?.miniPage) history.replaceState({...history.state,miniPage:""},"");
+      state.tab=tab.dataset.tab;
+      $$(".tab").forEach(t=>{
+        t.setAttribute("aria-current",t===tab?"page":"false");
+        t.classList.toggle("active",t===tab);
+      });
+      $$(".view").forEach(v=>v.classList.toggle("hidden",v.dataset.view!==state.tab));
+      $(".main").scrollTop=0;
+      if(state.tab==="config") {
+        showPage("",!!backToIndex);updateUpcoming();
+      }
+      if(state.tab==="tasks") renderTasks();
+      if(state.tab==="review") {renderReviews();loadReview().catch(showErr);}
+      if(state.tab==="habits") loadHabits().catch(showErr);
+      if(state.tab==="overview") renderOverview();
+      updateButtons();
       return;
     }
 
@@ -1862,13 +2241,6 @@
     if (!el) return;
     const act = el.dataset.act;
 
-    if (act === "larger") {
-      const on = document.documentElement.classList.toggle("large");
-      el.setAttribute("aria-pressed",String(on));
-      el.textContent = on ? "标准字" : "大字";
-      try { localStorage.setItem("miniLarge",on ? "1" : "0"); } catch {}
-      return;
-    }
     if (act === "rhythm-toggle") {
       const patch = {learn_rhythm:state.config?.custom_engine?.learn_rhythm===false};
       if (!confirm("此设置会影响所有聊天对象，确认保存吗？")) return;
@@ -1883,12 +2255,14 @@
     if (act === "refresh") return refreshAll().catch(showErr);
     if (act === "review-open") return $('[data-tab="review"]').click();
     if (act === "review-refresh") return withBusy(el, loadReview).catch(showErr);
+    if (act === "habits-open") return $('[data-tab="habits"]').click();
+    if (act === "habits-refresh") return withBusy(el, loadHabits).catch(showErr);
     if (act === "reload-prob") return withBusy(el, () => loadProbability()).catch(showErr);
     if (act === "prob-resched") return probResched();
-    if (act === "prob-save-all") return saveProbAll(el);
+    if(act==="prob-save-all") return savePage(el);
     if (act === "preset-apply") return applyPreset(el.dataset.preset);
     if (act === "preview-reset") return resetPreview();
-    if (act === "reload-plugin") return doReload();
+    if(act==="reload-plugin") return withBusy(el,doReload).catch(showErr);
     if (act === "quick") return quickAction(el.dataset.op, el.dataset.umo, el);
     if (act === "task") return taskAction(el.dataset.op, el.dataset.umo, el);
     if (act === "add-session") {
@@ -1897,26 +2271,28 @@
       return withBusy(el, async () => {
         state.tasks = await api("POST", "tasks/action", { action: "add", umo });
         $("#add-umo").value = "";
-        renderTasks(); renderOverview();
+        renderTasks(); renderSessionSelects(); renderOverview();
         toast("已添加", "ok");
       }).catch(showErr);
     }
-    if (act === "config-reload") return refreshAll().catch(showErr);
-    if (act === "config-save") return saveConfig(el, false);
-    if (act === "config-save-reload") return saveConfig(el, true);
-    if (act === "rules-save") return saveRules(el);
+    if(act==="config-reload") { saveMore.focus(); return discardPage(); }
+    if(act==="config-save") return savePage(el);
+    if(act==="config-save-reload") {
+      saveMore.focus();
+      return savePage($('[data-act="config-save"]'),true);
+    }
     if (act === "overrides-save") return saveOverrides(el);
-    if (act === "overrides-reset-one") return resetOneOverride(el.dataset.field);
+    if(act==="overrides-reset-one") {resetOneOverride(el.dataset.field);return changed("prompts");}
     if (act === "rule-add") {
       const list = $("#rules-list");
       const idx = $$(".rule").length;
       list.insertAdjacentHTML("beforeend", ruleRow({ name: "", label: "", ttl_minutes: 45, boost: 3, keywords: [], stop_keywords: [], hint: "" }, idx));
-      return;
+      return changed("rules");
     }
     if (act === "rule-del") {
       const row = el.closest(".rule");
       if (row) row.remove();
-      return;
+      return changed("rules");
     }
   });
 
@@ -1939,7 +2315,6 @@
   });
 
   $("#prob-umo").addEventListener("change", () => loadProbability().catch(showErr));
-  try { if (localStorage.getItem("miniLarge") === "1") $('[data-act="larger"]').click(); } catch {}
   $("#ov-umo").addEventListener("change", () => renderOverview());
 
   document.addEventListener("visibilitychange", () => {
@@ -1949,12 +2324,12 @@
   // 任务页每 12 秒自己刷新一次：事件、排程时间都是后台在变，
   // 只渲染一次的话会一直停在打开页面那一刻的快照上。
   setInterval(async () => {
-    if (document.hidden || state.busy.size) return;
-    if (state.tab === "review") return loadReview().catch(() => {});
+    if (document.hidden || saving || $("[data-busy='1']")) return;
+    if(state.tab==="review"&&!$("#review-list").contains(document.activeElement)) return loadReview().catch(()=>{});
     if (state.tab === "overview" && !$("#today").contains(document.activeElement)) {
       try {
-        const [status,tasks] = await Promise.all([api("GET","status"),api("GET","tasks")]);
-        if (!state.busy.size && state.tab === "overview" && !$("#today").contains(document.activeElement)) {
+        const [status,tasks]=await Promise.all([api("GET","status"),api("GET","tasks"),loadDecisions(),loadReview()]);
+        if (!saving && state.tab === "overview" && !$("#today").contains(document.activeElement)) {
           state.status = status; state.tasks = tasks; renderHeader(); renderOverview();
         }
       } catch (_) {}
@@ -1984,7 +2359,7 @@
     }
     try {
       await refreshAll();
-      if (state.tab === "prob") await loadProbability();
+
     } catch (e) {
       if (e.code === "E_AUTH") { showLogin(); return; }
       showErr(e);

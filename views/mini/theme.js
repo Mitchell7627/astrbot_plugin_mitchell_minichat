@@ -10,6 +10,7 @@
     if (!button) return;
     button.setAttribute("aria-pressed", String(theme === "dark"));
     button.title = theme === "dark" ? "切换到日间模式" : "切换到夜间模式";
+    button.setAttribute("aria-label",button.title);
   }
   apply(["light","dark"].includes(choice) ? choice : system.matches ? "dark" : "light");
 
@@ -26,18 +27,19 @@
       const arc = "a"+r+" "+v+" 0 1 1 ";
       paths.push("M"+round(a-r)+" "+round(b)+arc+(2*r)+" 0"+arc+(-2*r)+" 0Z");
     }
-    const level = smooth((t-.24)/.74);
+    const level = smooth((t-.245)/.74);
     const surface = h + 9 - (h + 32) * level;
     const width = scale * (9 + 5 * sin(t*4));
-    const stream = z => x + scale*(sin(z*10-t*17)*5 + sin(z*17-t*9)*3)*z;
-    const top = smooth((t-.63)/.26);
+    const stream = z => x + scale*(sin(z*10-t*13)*3 + sin(z*17-t*8)*2)*z;
+    // Keep the jet connected until the water reaches the switch.
+    const top = smooth((t-.955)/.045);
     const foot = clamp(t/.26) ** 1.75;
     if (top < foot) {
       const left = [], right = [];
       for (let i=0; i<=36; i++) {
         const z = top + (foot-top)*i/36;
         const cy = round(y + z*(h-y));
-        const radius = width*(1-.45*z+.13*sin(z*19-t*31))*(1-smooth((t-.67)/.22));
+        const radius = width*(1-.45*z+.13*sin(z*19-t*31))*(1-smooth((t-.90)/.08));
         left.push(round(stream(z)-radius)+" "+cy);
         right.push(round(stream(z)+radius)+" "+cy);
       }
@@ -57,7 +59,7 @@
         const a = start+(end-start)*i/94;
         const d = Math.abs(a-x);
         const impact = 32*Math.exp(-d*d/3200)*(1-smooth((t-.28)/.37));
-        const ripple = sin(d*.045-t*43)*11*Math.exp(-d/240);
+        const ripple = sin(d*.038-t*27)*8*Math.exp(-d/240);
         const wave = sin(a*.014+t*15)*14 + cos(a*.022-t*18)*7 + ripple;
         pts.push(round(a)+" "+round(surface - (wave*scale+impact)*(1-smooth((t-.85)/.13))));
       }
@@ -89,7 +91,9 @@
     if (!document.startViewTransition || reduced.matches || document.hidden ||
         !CSS.supports("clip-path",'path("M0 0L1 1Z")')) return apply(theme);
     const rect = button.getBoundingClientRect();
-    const args = [rect.x+rect.width/2, rect.bottom-5, innerWidth, innerHeight];
+    const args = [rect.x+rect.width/2, rect.y+rect.height/2, innerWidth, innerHeight];
+    const duration = 2000;
+    root.style.setProperty("--pour-duration", duration + "ms");
     root.dataset.pouring = "1";
     const job = {theme};
     try {
@@ -104,7 +108,7 @@
       const start = performance.now();
       function step(now) {
         if (active !== job) return;
-        const t = clamp((now-start)/1500);
+        const t = clamp((now-start)/duration);
         root.style.setProperty("--pour", pour(t, ...args));
         if (t<1) job.frame = requestAnimationFrame(step);
         else stop();
@@ -118,7 +122,7 @@
     if (!button) return;
     apply(root.dataset.theme);
     button.addEventListener("click", toggle);
-    for (const name of ["resize","pagehide","visibilitychange","scroll"]) {
+    for (const name of ["resize","pagehide","visibilitychange"]) {
       window.addEventListener(name,stop,{capture:true, passive:true});
     }
     reduced.addEventListener?.("change",stop);

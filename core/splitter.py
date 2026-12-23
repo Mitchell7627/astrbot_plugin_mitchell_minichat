@@ -25,10 +25,13 @@ SECONDARY = re.compile(r"[，,、；;]+")
 CJK_CHAR = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 ALNUM_CHAR = re.compile(r"[a-zA-Z0-9]")
 ASCII_PUNCT = re.compile(r"^[ \t.?!,;:\-']+$")
-
-
+_CHINESE_PAUSE = re.compile(r"(?<=[\u3400-\u9fff])[ \t\u3000]+(?=(?:我|你|我们|咱|她|他|又翻|又看|又想)[\u3400-\u9fff])")
+_CLAUSE_END = re.compile(r"(?:手机|过来|回去|回来|坐下|坐一会儿|歇一会儿|等一会儿|[吧呀啊喵啦咯哟呢]|(?:好|完|够|妥|住|下来了?)(?:了|啦)?|(?:走|来|去|醒|困|累|饿|下班|到家)了)$")
+_CLAUSE_PREDICATE = re.compile(r"过来|回去|回来|坐下|一起|放好|有点|已经|刚刚|想|准备|还在|觉得|不怕|可以|应该|挺|了")
 _CONTINUED_OBJECT = re.compile(r"(?:告诉|请问|听说|知道|想起|说起|提到|提起|聊到|看看|听听|说说|想想|帮帮|问问|提醒|通知|希望|因为|如果|要是)(?:了|啦|吧|呀|喵)?$")
 _NOT_INDEPENDENT = re.compile(r"(?:以后|之后|之前|的时候|的样子|的感觉|的事情|的问题|的事|的)[呀啊啦呢喵]?$")
+
+
 _INCOMPLETE_OPENING = re.compile(r"^(?:因为|如果|假如|要是|虽然|只要|除非|为了|例如|比如|关于|以及|或者|而且|并且)")
 _INCOMPLETE_ENDING = re.compile(r"(?:听你说|说|告诉|叫|聊|是|要|把|的|着|以后|之前|的时候)$")
 _ADDRESS_ONLY = re.compile(r"(?:哥哥|姐姐|宝贝|宝宝|同学|老师|主人|老[师公婆])[呀啊喵啦呢哦～]*")
@@ -93,6 +96,7 @@ def split_text(
     ratio_max=0.9,
     no_split_around=None,
     trim=True,
+    recover_chinese_pause=False,
     preserve_lines=frozenset(),
     breakdown=None,
 ):
@@ -126,7 +130,20 @@ def split_text(
     else:
         segments = _simple_split(text, compiled, protected)
 
-    return _postprocess(segments, max_segments, min_length, trim, preserve_lines, breakdown)
+    result = _postprocess(segments, max_segments, min_length, trim, preserve_lines, breakdown)
+    if smart and recover_chinese_pause and len(result) == 1 and max_segments > 1:
+        # Only recover a likely sentence boundary when the ordinary split left
+        # a single bubble. Reuse the quote/bracket/code handling from the smart splitter.
+        chunks = _smart_split(result[0], _CHINESE_PAUSE, ideal, False, ratio_min, ratio_max, protected)
+        if len(chunks) == 2:
+            left, right = (chunk.strip() for chunk in chunks)
+            if (min(len(left), len(right)) >= max(6, min_length)
+                    and CJK_CHAR.search(left) and CJK_CHAR.search(right)
+                    and _CLAUSE_END.search(left) and not _CONTINUED_OBJECT.search(left)
+                    and _CLAUSE_PREDICATE.search(right.rsplit("的", 1)[-1])
+                    and not _NOT_INDEPENDENT.search(right)):
+                return [left, right]
+    return result
 
 
 def _simple_split(text, compiled, protected):

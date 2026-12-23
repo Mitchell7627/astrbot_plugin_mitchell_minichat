@@ -1,82 +1,50 @@
-# 开发验证与发布
+# 升级、校验与回滚
 
-本页记录测试方法、发布与回滚流程。旧版本的验证范围保留在文末，当前结果以固定提交的 CI 和测试输出为准。`legacy_tests/` 中的历史回归与真实宿主依赖测试分进程运行。
+[首页](../README.md) · [配置指南](configuration.md) · [自动测试记录](https://github.com/Mitchell7627/astrbot_plugin_mitchell_minichat/actions/workflows/tests.yml)
 
-## 安装与运行
+## 下载后核对文件
 
-需要 Python 3.12。在仓库根目录创建并激活虚拟环境后运行：
+从[正式发布页](https://github.com/Mitchell7627/astrbot_plugin_mitchell_minichat/releases/tag/v0.4.0)下载同名 ZIP 和 `.zip.sha256`。核对的是附件中的安装包，GitHub 自动生成的 Source code 压缩包内容布局不同。
+
+**Windows PowerShell** 在下载目录运行以下命令。第一行输出的哈希值应与第二行的 64 位摘要一致，忽略大小写。
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\astrbot_plugin_mitchell_minichat_v0.4.0.zip
+Get-Content .\astrbot_plugin_mitchell_minichat_v0.4.0.zip.sha256
+```
+
+**Linux** 在两个文件所在的目录运行以下命令，确认输出包含 `OK`。
+
+```bash
+sha256sum -c astrbot_plugin_mitchell_minichat_v0.4.0.zip.sha256
+```
+
+不一致时先停止安装，检查文件名、版本和下载来源。校验文件只用于核对下载内容，无需装入 AstrBot。
+
+## 从旧版升级
+
+1. 记录当前版本、时区和下一条约定。暂停插件并备份旧版代码、AstrBot 的插件配置及插件数据目录。常见位置是 `data/config/` 和 `data/plugin_data/astrbot_plugin_mitchell_minichat/`，容器安装请核对实际挂载目录。
+2. 通过 AstrBot 更新同名插件，避免同时运行两份。核对宿主时间和时区，尤其是跨日提醒。想先静默验证时请关闭启动后自动开口，使用隔离测试会话。
+3. 重载后检查版本、会话列表、未完成约定、免打扰和习惯学习方式。三餐习惯提醒按餐开启。旧版配置可能覆盖新安装的默认值。
+4. 如果异常，停用新版，恢复同一次备份的旧代码、配置和数据，再重载并核对排程。恢复旧数据会丢失备份之后的变化，请先另存当前数据。
+
+## 离线复测
+
+在 Python 3.12 虚拟环境中进入仓库根目录。浏览器测试需要 Chromium，脚本语法检查需要 Node.js。
 
 ```bash
 python -m pip install -r requirements-dev.txt
 python -m playwright install chromium
 python -m pytest -q
+python tools/run_legacy.py
+python -m ruff check --select F tests tools
+python -m ruff check --select F --ignore F401 core/runner.py core/panel_api.py
+node --check views/mini/app.js
+node --check views/mini/theme.js
 ```
 
-Linux 首次安装浏览器可使用 `python -m playwright install --with-deps chromium` 补齐系统依赖。`requirements-dev.txt` 固定顶层开发依赖，间接依赖仍由包管理器解析；它不是完整依赖锁文件。
+Linux 首次安装可用 `python -m playwright install --with-deps chromium` 补齐系统依赖。历史回归单独运行，避免它的宿主替身影响常规测试。
 
-历史回归另跑 `python tools/run_legacy.py`。不要在同一 pytest 进程混合收集 `tests/` 和 `legacy_tests/`：历史集会替换 AstrBot 模块。Windows 测试夹具显式按 UTF-8 读取 schema；CLI 回放目前依赖 Unix 的 `time.tzset()`，在 Linux/WSL 执行。
+测试覆盖约定、睡眠、活动、习惯、异步消息、分段和面板操作。模型与发送使用替身。实际人格表现、模型账单、QQ 到达情况和第三方插件组合需要结合运行环境判断。
 
-v0.3.2 起恢复此前按 `compatibility` 排除的空会话用例：空字符串、JSON空列表及列表形式均单独验证，默认历史回归包含该用例。下文旧版本的排除数量仅表示当时的验证记录。
-
-浏览器测试使用 Playwright 与 Chromium，优先选择 `MINICHAT_CHROMIUM`，其次系统 `chromium`，最后 Playwright 安装的 Chromium。没有浏览器会明确跳过该项，跳过不代表验证通过。CI 先安装浏览器再执行测试；结果以对应固定提交的 Actions 记录为准。
-
-测试使用临时数据目录、固定随机源和可控时钟；不修改真实用户数据、不发送 QQ、不调用外部模型。浏览器测试会启动并关闭一个随机本地端口的实际面板，验证任务卡片与三种发送提示。鉴权、配置保存和概率预览也由实际 FastAPI 应用或业务层验证。
-
-## 离线回放
-
-```bash
-python tools/replay.py tools/replay-example.json > replay.json
-python tools/replay.py tools/replay-example.json --fallback --seed 42 --timezone Asia/Hong_Kong
-```
-
-输入 JSON 包含按时间排序的 `events`，每条有 `at` 和 `text`；可选 `until` 指定最后推进到的时间。时间可为 Unix 秒，或**带时区**的 ISO 时间，例如 `2026-11-02T10:00:00+08:00`。同一时刻先处理已到点任务，再处理输入消息。`until` 不得早于最后消息，模拟每 30 秒的过期巡检，单次最多 7 天、2000 次触发，超出时明确失败。
-
-默认时区 `Asia/Hong_Kong`、随机种子 42、16 类界面默认规则；`--fallback` 切换至 8 类文件模板。工具在临时目录运行并自动清理，输出 JSON 到标准输出，日志到标准错误。不读取服务器配置、历史或凭据，不启动 HTTP 面板，不连接模型和 QQ。时间和随机替换仅在这个独立回放进程中生效。
-
-回放使用真实的关键词识别、状态机、调度器和主动生成提示词组装；模型替身只返回固定占位文本，发送替身只记录成功。输出包括每条消息/定时触发后的状态、排程记录、场景提示，以及定时触发时送给模型替身的完整参数。**它验证流程和提示词，不验证模型输出质量或 QQ 投递。** 模型分类和灰区复核在回放中关闭；它们的异步结果一致性由独立回归测试验证。提示词包含输入消息的派生信息，请自行决定是否分享回放结果。
-
-## 新增诊断与兼容性
-
-- `GET /api/status` 新增 `schedule_diagnostics`：按会话 ID 映射到记录数组。
-- `GET /api/tasks` 的每个会话新增同名数组。原字段保留。
-- 每条记录包含 `at`、`reason`、`next_at`（可能为空）、`steps`。步骤包含 `reason` 和调整后的 `minutes`。每会话最多 20 条，每条最多 8 步；只在内存中保留，重载清空，不增加持久化状态字段。
-- 原因涵盖指定延迟、随机采样、事件窗口采样/压窗、恢复旧排程、睡眠提醒对齐、约定优先、最短一分钟、正常回复避让、事件结束恢复/重抽、睡眠免打扰、约定顺延、未回复暂停及承诺唤醒。
-- 读取返回深拷贝，不调用模型、不改变排程；记录只含时间和原因，不含消息正文或凭据。任务页展示历史调整链；`next_at` 是该决策当时的目标，不应把历史条目当成当前定时器。
-- `POST /api/fire` 保留 `fired`、`sent`、`unanswered`、`next_at`，新增 `delivery_status`（`not_sent` / `partial` / `sent`）、`planned_segments`、`delivered_segments`、`reason`。`sent=true` 表示至少一段被发送接口接受，完整成功请判断 `delivery_status=sent`，不表示用户已读。
-- `POST /api/send` 同样新增发送状态与段数。分段字符串返回值保持兼容；内部 `_fire` 现在返回本次调用结果。催睡成功不增加未回复计数，但不再被面板误报为未发送。已通过加载 v0.2.10 原面板实现对照复现：同样发送成功、计数保持 3，原实现返回 `sent=false`，修复实现返回 `sent=true`。
-- 请求取消/超时仍走原异常契约；已经发送的内容依现有机制补写历史，取消不伪装成完整成功。
-
-## 验证范围
-
-回归覆盖 16 个配置事件、8 类回退路径、否定/疑问/转述/未来/复合句、在场冲突、睡眠唤醒、跨午夜、多约定、睡眠顺延和旧队列补 ID；也覆盖异步识别过期、撤销冲突、工具结果配对、实际分段失败/取消、并发互斥和卸载清理。
-
-诊断测试核对采样到睡眠再到约定的优先顺序、事件压窗、记录上限、快照隔离与读取无副作用。回放测试禁止 socket 连接并比较两次完整结果。浏览器测试核对新增原因展开及未发送、部分发送、完整发送提示；未使用真实生产配置或在线模型。
-
-## 服务器核对、发布与回滚
-
-生产服务器通过本机已配置的 SSH 别名可访问；本轮部署前已核实 AstrBot 4.29.3 / Python 3.12.14 / UTC+8，生产基线为 v0.2.12。不要因为版本说明存在就假定后来某个 checkout 已经部署；每次发布仍需以下检查：
-
-1. 只读核对 AstrBot/Python 版本、服务、时区、插件目录、代码差异与指定时段日志。服务器开发目录未提交修改应单独保留，不能被 checkout 覆盖。
-2. 比对服务器的 16 类配置/文件回退、监听会话、提示词覆盖和模型选择，核对实际时区。完整宿主插件页 API、模型生成质量和 QQ 收发需要在隔离测试实例验证；生产只读检查不覆盖这些能力。
-3. 离线测试和宿主验证通过后，按用户授权同步 GitHub 与服务器，记录固定提交和文件校验。市场由用户投放；提交存在、服务加载和市场发布是三个不同状态。
-4. 部署前保留服务器现有代码、配置与插件数据备份，并记录 AstrBot 和 Python 版本。回滚时卸载/停止本插件任务，恢复部署前的插件目录并重载，核对面板与任务恢复。新增诊断仅在内存中，不需要数据迁移；不得用 `git reset --hard` 覆盖服务器本地开发成果。旧版本若需完整恢复运行状态，使用部署前数据备份，而非假定运行期间产生的状态完全相同。
-
-## v0.2.12 验证范围
-
-- `tests/` 使用 Python 3.12 / 真实 AstrBot 包：既有 63 项、597 项跨语境组合和 20 项邻近控制，包含实际 Chromium 面板检查。以执行输出为准，浏览器跳过不算通过。
-- `legacy_tests/` 有 1197 项适用历史回归；1 条不适用于当前历史字符串契约的兼容测试通过标记排除，不算通过。
-- 原跨语境报告有 2 个“只有离开记录”的用例实际上先创建了通勤事件，前置断言有误。本版推进到通勤事件过期但 away 未过期再测试，保留断言强度，不把原前置失败当成业务缺陷数量。
-- 新增取消控制覆盖第三方、条件、转述、反取消、无关动作、同类多约定和钟点匹配；删除后重加与分段中的用户新消息也独立检查。
-- 16 类和 8 类规则的 CLI 示例均成功输出可解析 JSON；确定性与禁止网络连接另由回归测试断言。
-- 新增测试/工具通过 Ruff F 类检查；修改的运行器和面板通过 F 类检查（保留其既有未用导入，忽略 F401）。前端 `node --check` 和 `git diff --check` 通过。
-- 测试有一条 AstrBot 间接依赖 `audioop` 的 Python 3.13 弃用提示，未影响 Python 3.12 执行。
-- 真实模型输出、QQ 客户端投递和其他插件的全量组合不由这些离线测试证明。部署验收还应单独核对运行版本、排程、诊断接口、私人配置不变与日志。
-
-## v0.2.13 验证范围
-
-- 既有 680 项仓库测试保留，新增 71 项程度词/钟点、跨分句后备识别、保护语境、一次性消息候选、过期结果与判定撤销控制。浏览器额外检查“灰区结束已执行”的标记、撤销点击及恢复后的事件状态。
-- 历史回归仍在独立进程运行，1197 项适用断言，1 项兼容用例排除；排除或浏览器跳过不算通过。
-- 服务器标量配置的重复验证覆盖 597 项跨语境组合及新增 71 项控制。这是同一组用例换配置复跑，不是额外的独立场景数量。
-- 现有布尔接口及面板判定字段保留。后备候选只存于当前实例内，绑定会话和消息序号；旧判定历史不重写，无需数据迁移。
-- 待睡、含蓄吃饭表达、普通聊天催睡措辞保留原行为；本版不改变生产频率、私人提示词与模型配置。
-- 发布必须核对实际测试输出、服务器隔离验证、备份及单独重载状态；推送固定提交后等待 CI，再创建对应标签及正式 Release，附 ZIP 与 SHA-256 校验文件。市场仍由用户投放。
+[反馈问题](https://github.com/Mitchell7627/astrbot_plugin_mitchell_minichat/issues/new?template=bug_report.yml)时请附插件和宿主版本、时区、去除身份信息的对话顺序及复现步骤。请勿提交完整聊天、数据文件、密码或令牌。

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import inspect
 import json
 import random
@@ -11,7 +12,7 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -50,11 +51,17 @@ from . import text_rules as rules
 from . import timed_sleep, utterance
 from .splitter import calc_delay, explicit_short_lines, normalize_escapes, split_text
 from .decisions import DecisionLog, clip_text
+from .model_usage import ModelUsage
+from .habits import (HKT, MEALS, Habits, MealSlot, appointment_meal, check_interaction,
+                     local_now, paused_meal_in, suitable_habit_reply)
 from .proactive_review import PROMPT as PROACTIVE_REVIEW_PROMPT, ProactiveReview
+from .proactive_style import awake_clause, rest_clause, respect_address, voice_hints, wake_check
 from . import proactive_quality as quality
-from . import outreach_context, outreach_flow, rhythm
+from . import expression
+from . import companion, discovery, outreach_context, outreach_flow, rhythm
 from .proactive_review import blocked_format
 from .reply_guard import clean_history, inspect_proactive_text, inspect_text
+from .sleep_context import ground_sleep_reply, morning_evidence
 from .appointment import (
     DEFAULT_EVENTS,
     _day_markers as appointment_day_markers,
@@ -63,6 +70,8 @@ from .appointment import (
     _dated_at as appointment_dated_at,
     build_hint as build_appointment_hint,
     find_clock as find_appointment_clock,
+    is_meal_label,
+    loose_meal_clock,
     next_delay as appointment_next_delay,
     parse as parse_appointment,
     resolve_at as resolve_appointment_at,
@@ -119,7 +128,7 @@ def _as_float_safe(value, default: float = 0.0) -> float:
 
 
 def _split_nicknames(raw) -> tuple[str, ...]:
-    """把「宝宝,宝贝」这类配置拆成元组（给谓语闸门判断「陪你/陪妃爱」用）。"""
+    """把「宝宝,宝贝」这类配置拆成元组（给谓语闸门判断「陪你/陪人家」用）。"""
     if isinstance(raw, (list, tuple)):
         parts = [str(x).strip() for x in raw]
     else:
@@ -138,6 +147,7 @@ class _ProactiveState:
     scene: tuple
     hint: str
     appointments: tuple
+    together: bool
     meal: quality.MealContext
     facts: quality.SceneFacts
     timed_sleep_pending: bool
@@ -153,12 +163,28 @@ class _ProactiveInput:
     outreach: str = "topic"
     earlier_topics: tuple = ()
     repeated_status: bool = False
+    paused_meals: tuple = ()
+    together: bool = False
+    meal: MealSlot | None = None
+    deferred_topics: tuple = ()
+    wash_completed: bool = False
+    voice_replies: tuple = ()
+    recently_asked_wake: bool = False
+    voice_review: dict = field(default_factory=dict)
     state: _ProactiveState | None = None
     cues: outreach_context.Cues = outreach_context.Cues()
     flow: outreach_flow.Flow = outreach_flow.Flow()
+    habit_scene: str = ""
     rhythm_prompt: str = ""
     evidence: dict = field(default_factory=dict)
     conversation: str = ""
+
+
+@dataclass(frozen=True)
+class _SleepInput:
+    history: list
+    platform_block: str
+    user_turns: tuple
 
 
 class Runner:
@@ -178,11 +204,13 @@ class Runner:
         # 每会话一把发送锁：定时器与面板「手动发送」共用，避免两条消息交错
         self._send_locks: dict[str, asyncio.Lock] = {}
         # 后台任务强引用（asyncio 只持弱引用，写历史这种短任务会被 GC 掉）
+        self._learning_tasks = {}
         self._bg_tasks: set = set()
         # 事件过期巡检（30 秒一次），到点清事件并按规则决定要不要重排
         self._expiry_task: asyncio.Task | None = None
         # 判定记录：「为什么记 / 为什么没记」+ 一键撤销
         self.proactive_review = ProactiveReview(Path(getattr(plugin, "data_dir", ".") or ".") / "proactive_review.json")
+        self.habits = Habits(getattr(plugin, "data_dir", ".") or ".")
         self.decisions = DecisionLog(
             Path(getattr(plugin, "data_dir", ".") or ".") / "decisions.json",
             limit=_as_int((plugin.engine_cfg or {}).get("decision_log_size"), 50),
@@ -197,6 +225,7 @@ class Runner:
         self._appt_gray_calls: list[float] = []
         # 只允许完整确认短句延续同一次语义意图，所有改口仍使旧结果失效。
         self._semantic_turns: dict[str, dict] = {}
+        self.usage = ModelUsage(Path(getattr(plugin, 'data_dir', '.') or '.'))
         # 灰区复核（默认开：只对判不准的句子问一次，有小时/日上限兜着，
         # 配置里关掉就退回纯关键词，一句都不问）
         self._gray_candidate: dict | None = None
@@ -279,6 +308,10 @@ class Runner:
                 delay = minutes
         for umo in self.sessions():
             self.reschedule(umo, delay_minutes=delay, keep_if_future=True)
+            if getattr(self.context, "conversation_manager", None) is not None:
+                task = asyncio.create_task(self._learn_meal_history(umo))
+                self._bg_tasks.add(task)
+                task.add_done_callback(self._bg_tasks.discard)
         if self._expiry_task is None or self._expiry_task.done():
             self._expiry_task = asyncio.create_task(self._expiry_loop())
         logger.info(f"{TAG} 已启动，监听 {len(self.sessions())} 个会话")
@@ -315,27 +348,234 @@ class Runner:
                      "next_at": next_at, "steps": list(steps or [])[:8]})
         del rows[:-20]
 
-    def _arm_timer(self, umo, base_at, steps):
+    async def _learn_meal_history(self, umo):
+        cid = await self._conversation_id(umo)
+        if not cid:
+            return
+        history = await self._load_history(umo, cid=cid)
+        if not self._result_current(umo) or await self._conversation_id(umo) != cid:
+            return
+        turns = ((text, stamp.replace(tzinfo=HKT)) for text, stamp in self._proactive_plan_evidence(history[-3000:])
+                 if stamp is not None)
+        try:
+            turns = list(turns)
+            if self._learn_enabled(umo) and self._has_current_scene(umo, cid):
+                rhythm.learn(self.store, umo, ((text, at.timestamp()) for text, at in turns), time.time(), replay=True)
+                discovery.bootstrap(self.store.get(umo, "rhythm"), history, time.time())
+                self.store.save()
+            if self.habits.learn(umo, turns, local_now(time.time())):
+                self.refresh_habit_schedule(umo)
+        except OSError as exc:
+            logger.warning(f"{TAG} 无法保存饭点历史：{type(exc).__name__}")
+
+    def _habit_appointments(self, umo, stamp):
+        cfg = self._appointment_cfg()
+        if not cfg.get("enable"):
+            return ()
+        return [item for item in self._appointments(umo) if self._appointment_alive(item, stamp, cfg)]
+
+    def _habit_times(self, umo, *, stamp=None, earliest=None):
+        if not self.habits.has_enabled_meal(umo):
+            return []
+        now = time.time() if stamp is None else stamp
+        schedule = self.cfg.get("schedule_settings") or {}
+        limit = _as_int(schedule.get("max_unanswered_times"), 3)
+        if (limit > 0 and _as_int(self.store.get(umo, "unanswered"), 0) >= limit) or self.is_sleeping(umo):
+            return []
+        gap = 60 * max(1, _as_int(schedule.get("min_interval_minutes"), 5))
+        last_outreach = max((row["at"] for row in quality.recent(self.store.get(umo, "proactive_recent", []), now)),
+                            default=0)
+        last_turn = max(last_outreach, _as_float_safe(self.store.get(umo, "last_message_at")),
+                        _as_float_safe(self.store.get(umo, "last_bot_reply_at")))
+        ready = max(now if earliest is None else earliest, last_turn + gap, self._rest_until(umo))
+        return sorted(((at, slot) for slot in
+                       self.habits.candidates(umo, local_now(now), self._habit_appointments(umo, now))
+                       if (at := max(ready, slot.opens)) < slot.closes), key=lambda entry: entry[0])
+
+    def habit_view(self, umo):
+        stamp = time.time()
+        view = self.habits.view(umo, local_now(stamp), self._habit_appointments(umo, stamp))
+        choices = self._habit_times(umo, stamp=stamp, earliest=stamp + 60) if self.cfg.get("enable") else []
+        for row in view["meals"]:
+            row["next_at"] = next((local_now(at).isoformat() for at, slot in choices if slot.meal == row["key"]), "")
+        view["profile"] = self._profile(umo, stamp)
+        return view
+
+    def _profile(self, umo, stamp):
+        row = self.store.get(umo, "rhythm") or {}
+        result = companion.view(row, stamp, rhythm.MOODS, rhythm.ACTIONS, rhythm._votes(row, stamp))
+        result["enabled"] = self._learn_enabled(umo)
+        result["discoveries"] = discovery.view(row, stamp)
+        result["durations"] = rhythm.report(row, stamp)["durations"]
+        result["usage"] = {k: v for k, v in self.usage.data.get("purposes", {}).get("habit_learning", {}).items()
+                           if k in ("requests", "usage_reported", "input_cached", "input_other", "output")}
+        return result
+
+    def edit_profile(self, umo, change):
+        now = time.time()
+        old = copy.deepcopy(self.store.session(umo))
+        row = copy.deepcopy(old.get("rhythm") or {})
+        convert = isinstance(change, dict) and change.get("action") == "remind"
+        try:
+            if convert:
+                self._promote_note(umo, row, change, now)
+            elif isinstance(change, dict) and str(change.get("action")).startswith(("scene_", "forget_scene")):
+                discovery.edit(row, change, now)
+            else:
+                companion.edit(row, change, now, rhythm.MOODS, rhythm.ACTIONS, rhythm._votes(row, now))
+                if change["action"] == "clear":
+                    row["discovery"] = {"ready": True, "floor": now}
+                elif change["action"] == "forget":
+                    data = row.setdefault("discovery", {})
+                    data.update(ready=True, floor=now)
+                    data.pop("recent", None)
+                    for k in list(data.get("items", {})):
+                        if discovery.GESTURES.get(k.split("·")[1]) == change["key"]:
+                            del data["items"][k]
+            row["aggregated"] = True
+            self.store.set(umo, "rhythm", row)
+            self.store.set(umo, "turn_seq", _as_int(old.get("turn_seq"), 0) + 1)
+            if not self.store.save():
+                raise OSError("profile save failed")
+        except Exception:
+            self.store.data[umo] = old
+            raise
+        self._semantic_turns.pop(umo, None)
+        if convert and self.started and self.cfg.get("enable"):
+            self.reschedule(umo, keep_if_future=True)
+
+    def _promote_note(self, umo, row, change, now):
+        key, clock = change.get("key"), change.get("time")
+        if (set(change) != {"action", "key", "time"} or key not in companion.PLANS
+                or not isinstance(clock, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", clock)):
+            raise ValueError("请选择有效事项和时间")
+        note = row.get("notes", {}).get(key)
+        cfg = self._appointment_cfg()
+        if not note or not cfg["enable"] or not self.cfg.get("enable"):
+            raise ValueError("请检查约定开关和事项的有效期")
+        target = datetime.fromisoformat(note["day"] + "T" + clock).replace(tzinfo=HKT)
+        delta = (target.date() - local_now(now).date()).days
+        if (target.timestamp() <= now or delta > cfg["future_days"]
+                or (delta == 0 and target.timestamp()-now > cfg["max_hours"]*3600)):
+            raise ValueError("时间已过或超出约定范围")
+        if len([x for x in self._appointments(umo) if x.get("stage") != "done"]) >= APPOINTMENT_MAX_SLOTS:
+            raise ValueError("约定已满，请先整理聊天安排")
+        if not self._register_appointment(umo, dict(at=target.timestamp(), label=key, kind="start",
+                                                  date_text=note["day"], time_text=clock, source="profile")):
+            raise ValueError("这个时刻已有约定，或今日额度已满")
+        del row["notes"][key]
+
+    def _learning_options(self, row, now):
+        return companion.candidates(row, now, rhythm.MOODS, rhythm.recurring(row, now))
+
+    def _review_data(self, row, now):
+        options = self._learning_options(row, now)
+        fragments = discovery.samples(row, now)
+        fingerprint_data = [options, fragments] if fragments else options
+        return options, fragments, fingerprint_data
+
+    def _queue_learning(self, umo, seq):
+        if not self.started or not self._result_current(umo, seq) or not self._learn_enabled(umo):
+            return
+        row = self.store.get(umo, "rhythm") or {}
+        now = time.time()
+        if row.get("mode", "basic") == "basic":
+            return
+        if row.get("discovery", {}).get("ready") and not companion.quota(row, now, self._review_data(row, now)[2]):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        previous = self._learning_tasks.get(umo)
+        if previous and not previous.done():
+            previous.cancel()
+        task = loop.create_task(self._review_habits(umo, seq))
+        self._learning_tasks[umo] = task
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def _review_habits(self, umo, seq, delay=15):
+        try:
+            await asyncio.sleep(delay)
+            cid = await self._conversation_id(umo)
+            if not cid or not self._result_current(umo, seq) or not self._has_current_scene(umo, cid):
+                return
+            row = self.store.get(umo, "rhythm")
+            if not row or not self._learn_enabled(umo) or row.get("mode", "basic") == "basic":
+                return
+            if not row.get("discovery", {}).get("ready"):
+                history = await self._load_history(umo, cid=cid)
+                if (cid != await self._conversation_id(umo) or not self._result_current(umo, seq)
+                        or self.store.get(umo, "rhythm") is not row or not self._learn_enabled(umo)):
+                    return
+                discovery.bootstrap(row, history, time.time())
+                self.store.save()
+            if not companion.quota(row, time.time(), self._review_data(row, time.time())[2]):
+                return
+            provider = await self._resolve_provider(umo)
+            if (provider is None or cid != await self._conversation_id(umo) or not self._result_current(umo, seq)
+                    or not self._has_current_scene(umo, cid) or not self._learn_enabled(umo)
+                    or self.store.get(umo, "rhythm") is not row):
+                return
+            now = time.time()
+            options, fragments, evidence = self._review_data(row, now)
+            if not companion.quota(row, now, evidence):
+                return
+            companion.reserve(row, now, evidence)
+            if not self.store.save():
+                return
+            system, prompt = discovery.request(options, fragments)
+            response = await asyncio.wait_for(self._model_chat(
+                provider, "habit_learning", contexts=[], system_prompt=system, prompt=prompt), timeout=15)
+            if (cid == await self._conversation_id(umo) and self._result_current(umo, seq)
+                    and self._has_current_scene(umo, cid) and self._learn_enabled(umo)
+                    and self.store.get(umo, "rhythm") is row and self._review_data(row, time.time())[2] == evidence):
+                updated = copy.deepcopy(row)
+                if discovery.apply(updated, getattr(response, "completion_text", ""), options, fragments, time.time()):
+                    previous = row.copy()
+                    row.update(updated)
+                    if not self.store.save():
+                        row.clear()
+                        row.update(previous)
+        except Exception as exc:
+            logger.debug(f"{TAG} 习惯复核未采用：{type(exc).__name__}")
+
+    def refresh_habit_schedule(self, umo):
+        if not self.started or umo in self._firing or not self.cfg.get("enable"):
+            return
+        if not self.store.get(umo, "habit_base_at") and not self._habit_times(umo, earliest=time.time() + 60):
+            return
+        self.reschedule(umo, keep_if_future=True)
+
+    def _arm_timer(self, umo, base_at, steps, *, with_habits=True):
         now = time.time()
         self._expire_timed_sleep(umo, now)
         timed_delay = self._timed_sleep_delay(umo, now)
         if timed_delay is not None and now + timed_delay * 60 <= base_at:
             base_at = now + timed_delay * 60
             steps = [*steps, {"reason": "timed_sleep", "minutes": timed_delay}]
-        self.store.set(umo, "next_at", base_at)
-        self._trace_schedule(umo, steps[-1]["reason"], steps, base_at)
+        next_at = base_at
+        choices = self._habit_times(umo, earliest=now + 60) if with_habits and self.cfg.get("enable") else []
+        if choices and choices[0][0] < base_at:
+            next_at, slot = choices[0]
+            self.store.set(umo, "habit_base_at", base_at)
+            steps = [*steps, {"reason": "habit_meal", "meal": slot.meal, "minutes": (next_at - now) / 60}]
+        else:
+            self.store.pop(umo, "habit_base_at")
+        self.store.set(umo, "next_at", next_at)
+        self._trace_schedule(umo, steps[-1]["reason"], steps, next_at)
         self.store.save()
         old = self.timers.pop(umo, None)
-        if old is not None and old is not asyncio.current_task():
+        if old is not None:
             old.cancel()
-        if self.started:
-            self.timers[umo] = asyncio.create_task(self._wait_and_fire(umo, max(0, base_at - now)))
+        self.timers[umo] = asyncio.create_task(self._wait_and_fire(umo, max(0, next_at - now)))
 
     def reschedule(self, umo: str, *, delay_minutes: float | None = None, keep_if_future: bool = False,
                    after_send: bool = False, source: str = "explicit_delay") -> None:
         """安排下一次主动消息。"""
         old = self.timers.pop(umo, None)
-        if old is not None and old is not asyncio.current_task():
+        if old is not None:
             old.cancel()
         if not self.started or not self._result_current(umo):
             self._trace_schedule(umo, "stopped")
@@ -345,7 +585,7 @@ class Runner:
         if delay_minutes is not None:
             steps.append({"reason": source, "minutes": delay_minutes})
         if keep_if_future:
-            next_at = float(self.store.get(umo, "next_at", 0) or 0)
+            next_at = float(self.store.get(umo, "habit_base_at") or self.store.get(umo, "next_at", 0) or 0)
             if next_at > time.time() + 5:
                 # 已有未到期的排程，沿用它
                 delay_minutes = (next_at - time.time()) / 60.0
@@ -362,6 +602,14 @@ class Runner:
         if delay_minutes is None:
             delay_minutes = self._sample_minutes(umo, after_send=after_send)
             steps.append({"reason": "event_sample" if self._event_remaining_minutes(umo) is not None else "sample", "minutes": delay_minutes})
+            if self._learn_enabled(umo) and not after_send and self._event_remaining_minutes(umo) is None:
+                cfg = self.cfg.get("schedule_settings") or {}
+                adjusted = companion.adjust(self.store.get(umo, "rhythm") or {}, time.time(), delay_minutes,
+                                            max(1, _as_int(cfg.get("min_interval_minutes"), 5)),
+                                            _as_int(cfg.get("max_interval_minutes"), 240), self.store.get(umo, "unanswered"))
+                if adjusted != delay_minutes:
+                    delay_minutes = adjusted
+                    steps.append({"reason": "habit_pace", "minutes": adjusted})
             # 待睡等待：把触发对准提醒窗口，而不是普通 5-240 间隔。
             # 但事件进行中不对齐：对齐点通常落在几小时后的夜窗，会把整段事件窗口盖掉，
             # 结果「在洗澡」这 40 分钟里一句都没有。事件结束后的下一次再对齐。
@@ -370,6 +618,21 @@ class Runner:
                 if sleep_delay is not None:
                     delay_minutes = sleep_delay
                     steps.append({"reason": "sleep_alignment", "minutes": delay_minutes})
+
+        waiting = self._event_followup_wait(umo)
+        if waiting > 0 and steps[-1]["reason"] != "sleep_alignment":
+            if waiting > delay_minutes:
+                delay_minutes = waiting
+                steps.append({"reason": "event_followup_wait", "minutes": waiting})
+            sleep_delay = self._sleep_reminder_delay_minutes(umo, delay_minutes)
+            if sleep_delay is not None and sleep_delay < delay_minutes:
+                delay_minutes = sleep_delay
+                steps.append({"reason": "sleep_alignment", "minutes": delay_minutes})
+
+        rest_minutes = (self._rest_until(umo) - time.time()) / 60
+        if rest_minutes > delay_minutes and steps[-1]["reason"] != "sleep_alignment":
+            delay_minutes = rest_minutes
+            steps.append({"reason": "short_rest", "minutes": rest_minutes})
 
         # 约定必须无条件压过上面算出来的一切：采样、待睡、重启沿用的旧 next_at
         appt_delay = self._appointment_next_delay(umo, delay_minutes)
@@ -515,7 +778,8 @@ class Runner:
         next_at = float(self.store.get(umo, "next_at", 0) or 0)
         if next_at >= now + gap - 5:
             return
-        self._arm_timer(umo, now + gap, [{"reason": "bot_reply_gap"}])
+        base_at = float(self.store.get(umo, "habit_base_at", 0) or 0)
+        self._arm_timer(umo, max(now + gap, base_at), [{"reason": "bot_reply_gap"}])
         logger.info(f"{TAG} 她刚回过话，下次主动开口推到 {int(gap // 60)} 分钟后")
 
     def _next_promise_minutes(self, umo: str) -> float | None:
@@ -572,7 +836,17 @@ class Runner:
             steps = [{"reason": "event_restore", "minutes": max(60.0, base - now) / 60.0}]
             if appt is not None:
                 steps.append({"reason": "appointment", "minutes": delay / 60.0})
-            self._arm_timer(umo, now + delay, steps)
+            if self._event_followup_wait(umo) > 0:
+                sleep_delay = self._sleep_reminder_delay_minutes(umo, delay / 60)
+                if sleep_delay is not None and sleep_delay * 60 < delay:
+                    delay = max(60.0, sleep_delay * 60)
+                    steps.append({"reason": "sleep_alignment", "minutes": delay / 60})
+            if self.started:
+                self._arm_timer(umo, now + delay, steps)
+            else:
+                self.store.set(umo, "next_at", now + delay)
+                self._trace_schedule(umo, steps[-1]["reason"], steps, now + delay)
+                self.store.save()
             logger.info(
                 f"{TAG} 事件已过：原排程还有 {int(delay // 60)} 分钟，恢复到原时间（不重抽）"
             )
@@ -602,7 +876,7 @@ class Runner:
         eng = self.engine_cfg
 
         event = self._active_event(umo)
-        if event and event.get("outreach_turn_seq") == self.store.get(umo, "turn_seq", 0):
+        if self._event_followup_wait(umo, event) > 0:
             event = None
         event_weight = None
         label = (event.get("label") if isinstance(event, dict) else None) or "无"
@@ -827,7 +1101,7 @@ class Runner:
     # 事件与在场状态
     # ------------------------------------------------------------------
     def _learn_enabled(self, umo):
-        return bool(self.engine_cfg.get("learn_rhythm", True))
+        return bool(self.engine_cfg.get("learn_rhythm", True)) and self.habits.style_enabled(umo)
 
     def _duration(self, umo, name, now, ttl, subject):
         if subject in ("self", "together") and self._learn_enabled(umo):
@@ -842,10 +1116,17 @@ class Runner:
             return None
         return event
 
+    def _event_followup_wait(self, umo: str, event=None) -> float:
+        if event is None:
+            event = self._active_event(umo)
+        if not event or event.get("outreach_turn_seq") != _as_int(self.store.get(umo, "turn_seq"), 0):
+            return 0.0
+        return max(0.0, (_as_float_safe(event["expires_at"]) - time.time()) / 60)
+
     def _event_remaining_minutes(self, umo: str) -> float | None:
-        """活动事件还剩几分钟；没有事件（或已过期）返回 None。"""
+        """还可用于主动跟进的事件窗口。"""
         event = self._active_event(umo)
-        if not isinstance(event, dict):
+        if not event or self._event_followup_wait(umo, event) > 0:
             return None
         expires = _as_float_safe(event.get("expires_at"))
         if not expires:
@@ -863,7 +1144,7 @@ class Runner:
         else:
             days = 0
         # 记下事件介入前的原排程：事件结束后用它判断「恢复原计划」还是「重抽」
-        prev_next = float(self.store.get(umo, "next_at", 0) or 0)
+        prev_next = float(self.store.get(umo, "habit_base_at") or self.store.get(umo, "next_at", 0) or 0)
         if prev_next > 0:
             self.store.set(umo, "pre_event_next_at", prev_next)
         # 这个事件期间有没有开口过：没开口就不能「恢复原计划」，得重抽一次
@@ -1140,7 +1421,10 @@ class Runner:
             logger.info(
                 f"{TAG} 约定队列满了，挤掉最远的一条：{dropped.get('time_text')} {dropped.get('label')}"
             )
-        self._save_appointments(umo, items)
+        if hit.get("source") == "profile":
+            self.store.set(umo, APPOINTMENT_KEY, items)  # Commit with quota and note removal.
+        else:
+            self._save_appointments(umo, items)
         if not any(abs(_as_float_safe(x.get("at")) - at) < 1 for x in items):
             logger.info(f"{TAG} 新约定比队列里三条都远，没记：{record['time_text']} {record['label']}")
             return False
@@ -1456,6 +1740,11 @@ class Runner:
         for clock in sorted(clocks, key=lambda c: c["idx"]):
             idx = clock["idx"]
             if not work[idx:idx + clock["length"]].strip():
+                continue
+            clause = text[rules.clause_start(text, idx, None):rules.clause_end(text, idx)]
+            if loose_meal_clock(text, clock) and re.search(r"吃饭|吃[早午中晚]饭|吃[早午晚]餐|开饭", clause):
+                work = self._mask_span(work, rules.clause_start(text, idx, None),
+                                       self._action_tail_start(text, idx, rules.clause_end(text, idx)))
                 continue
             supported = appointment_day_supported(text, idx, clock["length"], now=now)
             if supported:
@@ -1982,7 +2271,7 @@ class Runner:
         if not hits:
             return text
         when = time.time()
-        now = datetime.fromtimestamp(when).replace(tzinfo=None)
+        now = local_now(when).replace(tzinfo=None)
         cfg = self._sleep_cfg()
         hit = hits[-1]
         prior = self._sleep_state(umo)
@@ -2151,7 +2440,7 @@ class Runner:
         stamp = time.time()
         timed_at = self._timed_sleep_at(umo)
         if timed_at and timed_at <= stamp < timed_at + timed_sleep.GRACE_SECONDS:
-            return f"现在到了用户指定的 {datetime.fromtimestamp(timed_at):%H:%M} 催睡时间，轻声提醒他休息。"
+            return f"现在到了用户指定的 {local_now(timed_at):%H:%M} 催睡时间，轻声提醒他休息。"
         override = self.plugin.web_override("reminder_hint") if hasattr(self.plugin, "web_override") else None
         if override:
             now = datetime.now()
@@ -2254,7 +2543,7 @@ class Runner:
         "一起", "一块", "一道", "一同", "我们", "咱", "咱俩", "俩人", "两人",
         "陪你", "带你", "跟我", "跟我来", "陪我", "带我", "跟你", "结伴",
         "牵手", "牵着", "手牵手", "牵着你", "抱着你", "搂着你", "靠着你",
-        "在你旁边", "在你身边", "你旁边", "你身边",
+        "在你旁边", "在你身边", "你旁边", "你身边", "在一起",
     )
     # 这些事只能各进各的门（教室 / 工位 / 诊室），说好「一起」也一起不了。
     # 命中它们时不再沿用"刚才说好一起"，而要按分开处理。
@@ -2374,7 +2663,7 @@ class Runner:
             if rules.is_far_past_clause(text, pos):
                 continue
             view = text[rules.clause_start(text, pos, None): rules.clause_end(text, pos)]
-            if self._TOGETHER_NEG_RE.search(view):
+            if self._TOGETHER_NEG_RE.search(view) or self._SEPARATION.search(view):
                 continue
             if self._companion_not_bot(view):
                 continue
@@ -2434,7 +2723,7 @@ class Runner:
             mins = 150.0
         return max(10.0, mins) * 60
 
-    def _touch_together(self, umo: str, now: float, keyword: str = "") -> None:
+    def _touch_together(self, umo: str, now: float, keyword: str = "", *, confirmed=False) -> None:
         """记下/刷新「在一起」。已有记录时保留最早的 since。"""
         prev = self.store.get(umo, "together")
         since = now
@@ -2449,13 +2738,16 @@ class Runner:
                 # 事件比默认时长还长（约会的 ttl 是 3 小时），就跟到事件结束
                 until = min(exp, now + self._together_ttl() * 2)
                 linked = True
-        self.store.set(umo, "together", {
+        current = {
             "active": True,
             "since": since,
             "until": until,
             "keyword": keyword or (prev or {}).get("keyword") or "",
             "event_linked": linked,
-        })
+        }
+        confirmed_until = until if confirmed else _as_float_safe((prev or {}).get("confirmed_until"))
+        current["confirmed_until"] = min(until, confirmed_until)
+        self.store.set(umo, "together", current)
         # 「在一起」和「不在身边」是互斥的：人都说你旁边了，
         # 就别再留着"他出门了"的记录，否则提示词会同时给出两个矛盾的场景。
         if isinstance(self.store.get(umo, "away"), dict):
@@ -2466,6 +2758,60 @@ class Runner:
         return bool(
             isinstance(tg, dict) and tg.get("active") and now < float(tg.get("until") or 0)
         )
+
+    _COLOCATION = re.compile(
+        r"(?:在你|在我)(?:旁边|身边)|(?:我们|咱俩|两个人)(?:现在|正|俩)?在一起|"
+        r"牵着(?:你|手)|手牵手|抱着你|搂着你|靠着你|"
+        r"(?:正(?:在)?|现在|这会儿)(?:跟你|和你|陪你|我们)?(?:在)?一起"
+    )
+    _COLOCATION_ONLY = re.compile(
+        r"^(?:我(?:们)?|咱俩|两个人|你)?(?:现在|这会儿|正|就)?(?:在[你我](?:身边|旁边)|在一起)"
+        r"[了啦哦喵呀咯呢。！!~～\s]*$"
+    )
+    _NEARBY_CONFIRMATION = re.compile(
+        r"(?:(?:我|我们|咱俩)?(?:其实|明明)?(?:还|一直|仍然|就|现在)在(?:你|我|哥哥|姐姐)?"
+        r"(?:旁边|身边)[呢啊呀喵哦啦~～]*"
+        r"|(?:我们|咱俩|我们俩)?不是(?:一直|还|明明还)在一起(?:吗|嘛|么)[啊呀喵哦~～]*"
+        r"|不是(?:一直|还)在(?:你|我|哥哥|姐姐)(?:旁边|身边)(?:吗|嘛|么)[啊呀喵哦~～]*)"
+    )
+    _SEPARATION = re.compile(r"(?<!不是)(?<!没有)(?<!并非)不在[你我](?:旁边|身边)|(?:我们|咱俩)(?:现在|已经)?(?:没在一起|分开了)")
+
+    def _nearby_confirmation(self, text):
+        parts = tuple(re.finditer(r"[^，。！？!?；;、,\r\n]+", text))
+        for part in reversed(parts):
+            phrase = part[0].strip()
+            if not self._NEARBY_CONFIRMATION.fullmatch(phrase):
+                continue
+            start = part.start() + len(part[0]) - len(part[0].lstrip())
+            rhetorical = bool(re.match(r"(?:我们|咱俩|我们俩)?不是", phrase))
+            if "在一起" in phrase:
+                lead = text[:start].strip("，。！？!?；;、, \r\n")
+                if lead and not re.fullmatch(r"(?:笨笨(?:的)?|宝宝|宝贝|喵|呜+|哥哥|姐姐|我们|咱俩)[喵呀啊~～]*", lead):
+                    continue
+            if not rhetorical and not phrase.startswith(("我", "咱俩")):
+                # A subjectless location answer after a different topic may describe an object.
+                lead = text[:start].strip("，。！？!?；;、, \r\n")
+                if lead and not re.fullmatch(r"(?:笨笨(?:的)?|宝宝|宝贝|喵|呜+)[喵呀啊~～]*", lead):
+                    continue
+            if any(guard(text, start) for guard in (
+                rules.is_reported_clause, rules.is_conditional_clause, rules.is_dream_clause,
+                rules.is_far_past_clause, rules.is_future_clause, rules.is_third_person_clause,
+            )):
+                continue
+            if not rhetorical and rules.is_question_clause(text, start, kw_len=len(phrase)):
+                continue
+            return phrase, start
+        return None
+
+    def _co_located(self, umo, cid, now):
+        if not self._has_current_scene(umo, cid) or not self._together_alive(umo, now):
+            return False
+        record = self.store.get(umo, "together")
+        if record.get("keyword") == "面板手动":
+            return True
+        if "confirmed_until" in record:
+            return now < _as_float_safe(record["confirmed_until"])
+        return bool(self._COLOCATION.search(record.get("keyword") or ""))
 
     def _clear_together(self, umo: str) -> None:
         if isinstance(self.store.get(umo, "together"), dict):
@@ -2533,10 +2879,23 @@ class Runner:
     # ------------------------------------------------------------------
     # 判定记录（面板「最近判定」+ 一键撤销）
     # ------------------------------------------------------------------
-    WATCH_KEYS = ("away", "together", "active_event", "pre_event_next_at",
+    WATCH_KEYS = ("away", "together", "active_event", "pre_event_next_at", "rest_until",
                   "sleep_state", "appointments", "latest_activity_signal")
     SCENE_KEYS = ("away", "together", "active_event", "latest_activity_signal",
-                  "pre_event_next_at", "event_hit")
+                  "pre_event_next_at", "event_hit", "rest_until", "proactive_receipts")
+
+    def _rest_until(self, umo):
+        return _as_float_safe(self.store.get(umo, "rest_until"))
+
+    @staticmethod
+    def _receipt_hash(text):
+        return hashlib.blake2s(" ".join(text.split()).encode("utf-8"), digest_size=12).hexdigest()
+
+    def note_proactive_receipt(self, umo, text, stamp):
+        if not text.strip():
+            return
+        entries = self.store.get(umo, "proactive_receipts") or []
+        self.store.set(umo, "proactive_receipts", [*entries[-11:], [stamp, self._receipt_hash(text)]])
 
     def _dec_limit(self) -> int:
         return max(0, _as_int(self.engine_cfg.get("decision_log_size"), 50))
@@ -2665,6 +3024,7 @@ class Runner:
             if self._CONTEXT_ONLY_ACTIVITY.fullmatch(value):
                 continue
             if self.is_confirmation(value):
+                self.usage.note('confirmation_skipped')
                 continue
             start = match.start() + len(match.group()) - len(match.group().lstrip())
             end = match.end()
@@ -2793,6 +3153,12 @@ class Runner:
             return None
         return provider
 
+    async def _model_chat(self, provider, purpose: str, **payload):
+        meter = getattr(self, 'usage', None)
+        if meter is None:
+            return await provider.text_chat(**payload)
+        return await meter.call(provider, purpose, **payload)
+
     async def _verify_use(
         self, umo: str, text: str, kw: str, dialogue: str = "", provider=None
     ) -> str:
@@ -2812,7 +3178,7 @@ class Runner:
             user_prompt = f"词：{kw}\n句：{text}"
         try:
             resp = await asyncio.wait_for(
-                provider.text_chat(
+                self._model_chat(provider, 'event_gray',
                     prompt=user_prompt, contexts=[], system_prompt=self.JUDGE_SYS_PROMPT
                 ),
                 timeout=GRAY_REVIEW_TIMEOUT_SECONDS,
@@ -2956,7 +3322,7 @@ class Runner:
         )
         try:
             resp = await asyncio.wait_for(
-                provider.text_chat(
+                self._model_chat(provider, 'appointment_gray',
                     prompt=user_prompt, contexts=[], system_prompt=self.APPOINT_SYS_PROMPT
                 ),
                 timeout=GRAY_REVIEW_TIMEOUT_SECONDS,
@@ -3025,8 +3391,17 @@ class Runner:
         if umo in self.sessions() and self._learn_enabled(umo):
             at = time.time()
             rhythm.learn(self.store, umo, [(text, at)], at)
+            row = self.store.get(umo, "rhythm")
+            discovery.prune(row, at)
+            discovery.observe(row, text, at)
         # 每条消息一个序号：语义识别是异步的，回来时要靠它判断结果是否已经过期
         self.store.set(umo, "turn_seq", _as_int(self.store.get(umo, "turn_seq"), 0) + 1)
+        if umo in self.sessions():
+            moment = local_now(time.time())
+            try:
+                self.habits.learn(umo, [(text, moment)], moment)
+            except OSError as exc:
+                logger.warning(f"{TAG} 无法保存饭点状态：{type(exc).__name__}")
         before = self._snapshot(umo)
         self._dec_buffer = []
         self._gray_candidate = None
@@ -3067,6 +3442,7 @@ class Runner:
             for candidate in (self._gray_candidate, self._appt_candidate):
                 if isinstance(candidate, dict):
                     candidate["turn_seq"] = _as_int(self.store.get(umo, "turn_seq"), 0)
+        self._queue_learning(umo, seq)
         return handled
 
     def _mask_nonliteral_actions(self, text: str) -> str:
@@ -3159,6 +3535,7 @@ class Runner:
                 continue
             name = (event or {}).get("name")
             if "做好" in signal:
+                # Bare completion is not proof of cooking, or of having started to eat.
                 if name != "cooking" or event.get("subject") == "her":
                     continue
                 if rules.is_future_clause(text, idx) or rules.is_far_past_clause(text, idx):
@@ -3218,6 +3595,28 @@ class Runner:
             work = rest
         return handled
 
+    def _apply_away_correction(self, umo, text, correction):
+        away = self.store.get(umo, "away") or {}
+        event = self._active_event(umo) or {}
+        changed = False
+        if away.get("active"):
+            self.store.pop(umo, "away")
+            changed = True
+        if event.get("name") == "commute" and event.get("subject", "self") != "her":
+            self.store.pop(umo, "active_event")
+            self._sync_together_until(umo, closing=True)
+            changed = True
+        if changed:
+            self._note("away", {"hit": {"kw": "未外出", "idx": correction.start(),
+                                       "gate_rule": "PRESENCE", "reason": "用户纠正了离开状态"}})
+            logger.info(f"{TAG} 已按用户澄清清除离开状态")
+
+        before = text[:correction.start()]
+        # An earlier departure in the same message cannot supersede this correction.
+        while hit := self.engine.match_away_ex(before)["hit"]:
+            before = self._mask_clause(before, hit["idx"])
+        return before + self._mask_span(text, *correction.span())[correction.start():]
+
     def _update_pass(self, umo: str, text: str):
         """单轮判定。返回 (剩余文本|None, 是否处理过)。"""
         now = time.time()
@@ -3231,6 +3630,19 @@ class Runner:
         if self._handle_sleep_words(umo, text):
             idx, length = self._sleep_hit
             rest = self._mask_span(text, idx, idx + length)
+            return (rest if rest.strip() else None), True
+
+        wish, awake = rest_clause(text), awake_clause(text)
+        if awake and (not wish or awake[0].start() > wish[0].start()):
+            self.store.pop(umo, "rest_until")
+            if wish:
+                text = self._mask_span(text, *wish[0].span())
+        elif wish:
+            part, _ = wish
+            self.store.set(umo, "rest_until", now + 30 * 60)
+            self._note("sleep", {"hit": {"kw": part[0].strip(), "idx": part.start(), "gate_rule": "SHORT_REST",
+                                        "reason": "用户想再睡一会，普通主动消息暂停 30 分钟"}})
+            rest = self._mask_span(text, *part.span())
             return (rest if rest.strip() else None), True
 
         # 用户说话了：若之前处于 sleeping，只有明确说「醒了」才解除免打扰
@@ -3257,6 +3669,21 @@ class Runner:
         text = self._mask_future_clock(text, datetime.now())
         if not text.strip():
             return None, False
+
+        if correction := rules.away_correction(text):
+            rest = self._apply_away_correction(umo, text, correction)
+            return (rest if rest.strip() else None), True
+
+        separated_at = -1
+        for match in reversed(tuple(self._SEPARATION.finditer(text))):
+            pos = match.start()
+            if (not any(guard(text, pos) for guard in (rules.is_reported_clause, rules.is_conditional_clause,
+                                                        rules.is_dream_clause, rules.is_future_clause,
+                                                        rules.is_far_past_clause, rules.is_third_person_clause))
+                    and not rules.is_question_clause(text, pos, kw_len=len(match[0]))):
+                self._clear_together(umo)
+                separated_at = pos
+                break
 
         # 过期清理
         event = store.get(umo, "active_event")
@@ -3397,7 +3824,9 @@ class Runner:
                 # 一起出门：不算「离开」，她就在你身边。直接清掉 away 记录，
                 # 不写 cleared_at，这样 event_hint 会落到「在一起」，而不是「刚回来」。
                 store.pop(umo, "away")
-                self._touch_together(umo, now, away_kw)
+                self._touch_together(umo, now, away_kw,
+                                     confirmed=not carried and bool(self._COLOCATION.search(
+                                         text[rules.clause_start(text, away_idx):rules.clause_end(text, away_idx)])))
                 departure.update(gate_rule="TOGETHER", reason="沿用同行状态，未标记为独自外出" if carried else "一起出门，仍在一起")
                 if carried:
                     logger.info(f"{TAG} 刚才说好一起，这句「{away_kw}」按一起出门算，不标记离开")
@@ -3457,11 +3886,17 @@ class Runner:
                 logger.info(f"{TAG} 「{solo_hit}」是各走各的，标记不在身边")
             else:
                 logger.info(f"{TAG} 「{solo_hit}」是各走各的，不再按在身边算")
-        elif (together_hit := self._together_hit(text)):
+        elif (nearby := self._nearby_confirmation(text)) and nearby[1] > separated_at:
+            self._touch_together(umo, now, nearby[0], confirmed=True)
+        elif (together_hit := self._together_hit(text)) and together_hit[1] > separated_at:
             # 没有离开词，但这句话明显是「我们在一起」（牵手/抱着/陪你…）：
             # 记一段「在一起」状态，主动消息才不会按「他不在」来写。
             # 引用/梦境/将来/过去/第三方同伴已由 _together_hit 按命中分句过滤。
-            self._touch_together(umo, now, together_hit[0])
+            pos = together_hit[1]
+            body = text[rules.clause_start(text, pos):rules.clause_end(text, pos)]
+            self._touch_together(umo, now, together_hit[0],
+                                 confirmed=bool(self._COLOCATION.search(body) or self._COLOCATION_ONLY.fullmatch(body))
+                                 and not rules.is_question_clause(text, pos, kw_len=len(together_hit[0])))
 
         # 结束词（带闸门：「吃完了的时候」这种名词化不算结束）
         self._note("away", away_result)
@@ -3662,7 +4097,7 @@ class Runner:
         )
         try:
             resp = await asyncio.wait_for(
-                provider.text_chat(prompt=user_prompt, contexts=[], system_prompt=sys_prompt),
+                self._model_chat(provider, 'classification', prompt=user_prompt, contexts=[], system_prompt=sys_prompt),
                 timeout=15,
             )
         except Exception as e:
@@ -3704,6 +4139,7 @@ class Runner:
         result = await self.classify_text(umo, text)
         now_seq = _as_int(self.store.get(umo, "turn_seq"), 0)
         if not self._semantic_current(umo, start_seq):
+            self.usage.note('classification_stale')
             logger.info(
                 f"{TAG} 语义识别结果已过期（第 {start_seq} 条，当前第 {now_seq} 条），丢弃：{text[:12]}"
             )
@@ -3918,7 +4354,12 @@ class Runner:
             return
         self.invalidate_turn(umo)
         if isinstance(previous, dict) and previous.get("id") != cid:
-            self.store.pop(umo, "rhythm")
+            old = self.store.pop(umo, "rhythm") or {}
+            keep = {k: old[k] for k in ("budget", "mode", "adapt") if k in old}
+            if old.get("discovery"):
+                keep["discovery"] = {"ready": True, "floor": time.time()}
+            if keep:
+                self.store.set(umo, "rhythm", keep)
         for key in self.SCENE_KEYS:
             self.store.pop(umo, key)
         self.store.set(umo, "scene_conversation", {"id": cid, "since": time.time()})
@@ -3978,14 +4419,20 @@ class Runner:
         scene = tuple(self._proactive_scene(umo, now=now, cid=cid))
         presence, _, subject, phase = scene
         event = self._confirmed_event(umo, cid, now)
-        if presence == "together" and not (self._has_current_scene(umo, cid) and self._together_alive(umo, now)):
-            presence, scene = "unknown", ("unknown", *scene[1:])
+        together = self._co_located(umo, cid, now)
+        if presence == "together" and not together:
+            scene = ("unknown", *scene[1:])
         appointments = tuple(self._appointments(umo))
         moment = datetime.fromtimestamp(now)
         meal = quality.meal_context(meal_turns, moment)
         facts = quality.scene_facts(turns, moment)
-        parts = [{"away": "他还在外面", "together": "最近确认同处一个场景",
-                  "unknown": "当前是否同处一地未知，不能据此认定对方出门了或你独自在等对方回来"}[presence]]
+        if presence == "away":
+            where = "他还在外面"
+        elif together:
+            where = "用户确认此刻在一起"
+        else:
+            where = "当前是否同处一地未知，不能据此认定他出门了或你独自等他回来"
+        parts = [where]
         if phase == "returning":
             parts.append("他在回来的路上，尚未到家")
         elif phase == "ordered":
@@ -3994,7 +4441,7 @@ class Runner:
             who = {"her": "你", "together": "你们", "self": "他"}.get(subject, "当前提到的活动")
             parts.append(f"{who}：{event.get('label', '')}，目前没有结束确认")
             if event.get("name") == "shower":
-                parts.append("洗澡不代表分开。没有明确说分开就别隔着门喊话或数洗了多久。")
+                parts.append("洗澡不代表分开，也不代表在等人出来。没有明确说分开就别隔着门喊话或数洗了多久。")
         elif self._has_current_scene(umo, cid):
             signal = self.store.get(umo, "latest_activity_signal") or {}
             if signal.get("label") and 0 <= now - _as_float_safe(signal.get("at")) <= 1800:
@@ -4006,7 +4453,7 @@ class Runner:
         sleep_at = self._timed_sleep_at(umo)
         sleep_pending = bool(sleep_at > now and self._sleep_cfg()["night_enabled"])
         if sleep_pending:
-            parts.append(f"已约好 {datetime.fromtimestamp(sleep_at):%m月%d日 %H:%M} 催睡；到点前先不催。")
+            parts.append(f"已约好 {local_now(sleep_at):%m月%d日 %H:%M} 催睡；到点前先不催。")
         pending = [item for item in appointments
                    if item.get("at", 0) > now and item.get("stage") != "done"]
         if pending:
@@ -4014,7 +4461,7 @@ class Runner:
                 f"{item.get('date_text', '')} {item.get('time_text', '')} {item.get('label', '')}"
                 for item in pending
             ))
-        return _ProactiveState(scene, "\n".join(parts), appointments, meal, facts, sleep_pending,
+        return _ProactiveState(scene, "\n".join(parts), appointments, together, meal, facts, sleep_pending,
                                self._reply_receipt(umo, turns, cid=cid, now=now))
 
     def _delivery_snapshot(self, umo, cid=None):
@@ -4025,7 +4472,8 @@ class Runner:
                 self.store.get(umo, "last_message_at"))
 
     def _note_proactive(self, key):
-        logger.info(f"{TAG} 主动消息：{key}")
+        self.usage.note("proactive_" + key)
+        self.usage.save()
 
     async def _proactive_dialogue(self, umo, cid, now, *, all_history=None):
         managed = getattr(self.context, "conversation_manager", None) is not None
@@ -4034,12 +4482,13 @@ class Runner:
         history = await self._load_history(umo, cid=cid) if all_history is None else all_history
         cap = self._context_settings()["history_cap"]
         cutoff = now - timedelta(minutes=30)
+        receipts = self.store.get(umo, "proactive_receipts") or ()
         turns, turn = [], None
         for item in history[-cap:] if cap else history:
             if not isinstance(item, dict):
                 continue
             role = item.get("role")
-            stamp = self._message_time(item)
+            stamp = self._proactive_message_time(item, receipts)
             recent = not stamp or cutoff <= stamp <= now
             if role == "user":
                 turn = [item] if recent and (stamp or not managed) else None
@@ -4050,12 +4499,23 @@ class Runner:
                 turn.append(item)
         return [item for turn in turns[-6:] for item in turn]
 
-    def _proactive_plan_evidence(self, dialogue):
+    def _proactive_message_time(self, item, receipts):
+        stamp = self._message_time(item)
+        if stamp is None or stamp.second or not receipts or item.get("role") != "user":
+            return stamp
+        text = self._plain_content(item.get("content")).split("<system_reminder>", 1)[0].strip()
+        lines = text.splitlines()
+        suffixes = {self._receipt_hash("\n".join(lines[i:])) for i in range(max(0, len(lines) - 8), len(lines))}
+        minute = stamp.timestamp()
+        matches = {at for at, digest in receipts if 0 <= at - minute < 60 and digest in suffixes}
+        return datetime.fromtimestamp(next(iter(matches))) if len(matches) == 1 else stamp
+
+    def _proactive_plan_evidence(self, dialogue, receipts=()):
         for item in reversed(dialogue):
-            if item.get("role") == "user":
+            if isinstance(item, dict) and item.get("role") == "user":
                 body = self._plain_content(item.get("content")).split("<system_reminder>", 1)[0].strip()
                 if body:
-                    yield body, self._message_time(item)
+                    yield body, self._proactive_message_time(item, receipts)
 
     @staticmethod
     def _earlier_proactive_topics(turns, now):
@@ -4070,6 +4530,39 @@ class Runner:
                 if len(topics) == 2:
                     break
         return tuple(topics)
+
+    def _proactive_voice_evidence(self, umo, cid, history, now):
+        scope = self.store.get(umo, "scene_conversation") or {}
+        since = _as_float_safe(scope.get("since")) if scope.get("id") == cid else 0
+        current = now.timestamp()
+        delivered = [int(row["at"]) for row in quality.recent(self.store.get(umo, "proactive_recent", []), current)
+                     if row["at"] >= max(since, current - 8 * 3600)][-2:]
+        replies = []
+        last_asked_wake = 0
+        last_awake = 0
+        seen_user = None
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            stamp = self._message_time(item)
+            if item.get("role") == "user":
+                seen_user = stamp
+                body = self._plain_content(item.get("content")).split("<system_reminder>", 1)[0]
+                if stamp and awake_clause(body):
+                    last_awake = max(last_awake, stamp.timestamp())
+                continue
+            if item.get("role") != "assistant" or item.get("tool_calls"):
+                continue
+            around = stamp or seen_user
+            if around is None or not max(since, current - 12 * 3600) <= around.timestamp() <= current:
+                continue
+            body = self._plain_content(item.get("content")).split("<system_reminder>", 1)[0].strip()
+            clean, _ = inspect_text(body)
+            if clean:
+                replies.append(clean)
+                if stamp and int(stamp.timestamp()) in delivered and wake_check(clean.splitlines()[0]):
+                    last_asked_wake = max(last_asked_wake, stamp.timestamp())
+        return tuple(replies[-30:]), bool(last_asked_wake and last_asked_wake >= last_awake)
 
     def _recent_proactive_status(self, umo, cid, history, now):
         previous = self.store.get(umo, "last_proactive_delivery") or {}
@@ -4096,75 +4589,104 @@ class Runner:
                 all_history = await self._load_history(umo, cid=cid)
             dialogue = await self._proactive_dialogue(umo, cid, now, all_history=all_history)
         history = dialogue if mode != "platform_message_history" else []
-        turns = list(self._proactive_plan_evidence(history))
+        receipts = self.store.get(umo, "proactive_receipts") or ()
+        turns = list(self._proactive_plan_evidence(history, receipts))
         block = ""
-        key = str(umo).split(":", 2)[-1]
-        peer_ids = {key, key.rsplit("!", 1)[-1]}
-
-        def peer_turns(records):
-            # Only the current private chat's peer can supply evidence.
-            for record in records:
-                stamp = self._record_field(record, "created_at")
-                if str(self._record_field(record, "sender_id", "")) not in peer_ids or not isinstance(stamp, datetime):
-                    continue
-                body = self._record_text(record)[:200].split("<system_reminder>", 1)[0].strip()
-                if body:
-                    stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
-                    yield body, datetime.fromtimestamp(stamp.timestamp())
-
         if mode in ("platform_message_history", "hybrid"):
             platform_settings = {**settings, "proactive_since": self._platform_proactive_since(umo, cid),
                                  "platform_history_count": min(settings["platform_history_count"], 6 - len(turns))}
             records = await self._platform_records_for_prompt(umo, platform_settings)
             block = await self._platform_block(umo, platform_settings, records=records)
             if block:
-                turns.extend(peer_turns(records))
+                turns.extend(self._platform_peer_turns(umo, records))
             elif mode == "platform_message_history":
                 logger.warning(f"{TAG} 没读到平台流水，已回退为会话历史")
                 history = dialogue
-                turns = list(self._proactive_plan_evidence(history))
+                turns = list(self._proactive_plan_evidence(history, receipts))
         turns.sort(key=lambda turn: turn[1] or datetime.min, reverse=True)
         turns = tuple(turns[:6])
+        local = local_now(now.timestamp())
+        paused = self.habits.paused(umo, local)
         cap = settings["history_cap"]
-        meal_turns = tuple(self._proactive_plan_evidence(all_history[-cap:] if cap else all_history))
+        meal_turns = ()
+        earlier_turns = tuple(self._proactive_plan_evidence(all_history[-cap:] if cap else all_history, receipts))
+        deferred = quality.deferred_topics((*turns, *earlier_turns), now)
+        deferred = tuple(topic for topic in deferred if not paused_meal_in(topic, paused, local))
+        topic_turns = tuple((body, stamp) for body, stamp in turns
+                            if not (self._COLOCATION_ONLY.fullmatch(body) or paused_meal_in(body, paused, local)
+                                    or quality.mentions_deferred_topic(body, deferred)))
+        together = self._co_located(umo, cid, now.timestamp())
+        scene = self._proactive_scene(umo, now=now.timestamp(), cid=cid)
         outreach = "topic"
         earlier = ()
-        has_topic = quality.has_topic(self._proactive_scene(umo, now=now.timestamp(), cid=cid),
-                                      turns, self._appointments(umo), now) or quality.affection_turns(turns)
+        has_topic = quality.has_topic(scene, topic_turns, self._appointments(umo), now)
         if mode == "platform_message_history" and block:
-            older_settings = {**settings, "proactive_since": self._platform_proactive_since(
-                umo, cid, window=14400)}
-            meal_turns = tuple(peer_turns(await self._platform_records_for_prompt(umo, older_settings)))
-        if not has_topic:
-            earlier = self._earlier_proactive_topics(
-                sorted(meal_turns, key=lambda turn: turn[1] or datetime.min, reverse=True), now)
+            older_settings = {**settings, "proactive_since": self._platform_proactive_since(umo, cid, window=14400)}
+            older_records = await self._platform_records_for_prompt(umo, older_settings)
+            meal_turns = tuple(self._platform_peer_turns(umo, older_records))
+        if together and not has_topic and self.habits.style_enabled(umo):
+            outreach = "together"
+        elif not has_topic and not quality.affection_turns(turns):
+            if mode == "platform_message_history" and block:
+                earlier = self._earlier_proactive_topics(sorted(meal_turns, key=lambda turn: turn[1], reverse=True), now)
+            else:
+                earlier = self._earlier_proactive_topics(earlier_turns, now)
+            earlier = tuple(body for body in earlier if not paused_meal_in(body, paused, local)
+                            and not quality.mentions_deferred_topic(body, deferred))
             outreach = "catch_up" if earlier else "persona_greeting"
+        voice_history, wash_earlier = history, ()
+        if mode != "platform_message_history" or history:
+            voice_history = (all_history[-cap:] if cap else all_history) or history
+            wash_earlier = earlier_turns
+        voice, asked_wake = self._proactive_voice_evidence(umo, cid, voice_history, now)
+        owner_washing = scene[1] == "shower" and scene[2] in ("self", "together")
+        completed = not owner_washing and quality.last_wash_completed((*turns, *wash_earlier), now)
         scoped = self.store.get(umo, "scene_conversation") or {}
         since = _as_float_safe(scoped.get("since")) if scoped.get("id") == cid else 0
         turns_for_meal = tuple(sorted(dict.fromkeys(
-            (body, stamp) for body, stamp in (*turns, *meal_turns)
+            (body, stamp) for body, stamp in (*turns, *earlier_turns, *meal_turns)
             if stamp and stamp.timestamp() >= since
         ), key=lambda turn: turn[1], reverse=True))
         state = self._capture_proactive_state(umo, cid, now.timestamp(), turns=turns, meal_turns=turns_for_meal)
         cues = outreach_context.cues(turns_for_meal, now, self.store.get(umo, "last_proactive_delivery") or {},
                                      cid, state.replied)
         flow = outreach_flow.build(self.store.get(umo, "proactive_recent", []), cid, turns_for_meal, now)
-        if scheduled and self._learn_enabled(umo) and self._has_current_scene(umo, cid):
-            prior = self.store.get(umo, "rhythm") or {}
-            if not prior.get("seeded") and all_history:
-                history_turns = ((body, at.timestamp()) for body, at in
-                                 self._proactive_plan_evidence(all_history[-3000:]) if at)
-                rhythm.seed(self.store, umo, history_turns, now.timestamp())
         active = self._confirmed_event(umo, cid, now.timestamp())
         row = (self.store.get(umo, "rhythm") or {}) if self._has_current_scene(umo, cid) else {}
-        hint, evidence = rhythm.context(row, cid, active, turns_for_meal, now.timestamp(), self._learn_enabled(umo))
+        hint, evidence = rhythm.context(row, cid, active, turns_for_meal, now.timestamp(), self._learn_enabled(umo), formal=bool(state.appointments))
         if active and active.get("subject") == "her":
             evidence.update(activity=active.get("name"), remaining=int((active["expires_at"]-now.timestamp())/60))
         evidence.update(presence=state.scene[0], subject=state.scene[2], phase=state.scene[3],
                         turn_count=len(turns), plans=len(state.appointments), recalled=len(earlier),
                         answered=state.replied, comfort=cues.comfort, arrived=cues.arrived)
-        return _ProactiveInput(history, block, turns, scheduled, outreach, earlier,
-                               self._recent_proactive_status(umo, cid, all_history or history, now), state, cues, flow, hint, evidence, cid)
+        return _ProactiveInput(history, block, turns, scheduled, outreach, earlier, cues=cues, flow=flow,
+                               habit_scene=discovery.match(active, turns_for_meal, now.timestamp()),
+                               rhythm_prompt=hint, evidence=evidence, conversation=cid,
+                               repeated_status=self._recent_proactive_status(umo, cid, voice_history, now),
+                               paused_meals=paused, together=state.together, deferred_topics=deferred, wash_completed=completed,
+                               voice_replies=voice, recently_asked_wake=asked_wake, state=state)
+
+    async def _sleep_input(self, umo, cid):
+        settings = self._context_settings()
+        mode = settings["source_mode"]
+        history, block, records = [], "", []
+        if mode != "platform_message_history":
+            history = await self._load_history(umo, cid=cid)
+        if mode in ("platform_message_history", "hybrid"):
+            records = await self._platform_records_for_prompt(umo, settings)
+            block = await self._platform_block(umo, settings, records=records)
+            if not block and mode == "platform_message_history":
+                logger.warning(f"{TAG} 没读到平台流水，已回退为会话历史")
+                history = await self._load_history(umo, cid=cid)
+        cap = settings["history_cap"] or 120
+        turns = list(self._proactive_plan_evidence(history[-cap:], self.store.get(umo, "proactive_receipts") or ()))
+        if block:
+            # Platform records can outlive a reset of the current conversation.
+            since = self._platform_proactive_since(umo, cid, window=86400)
+            turns.extend((body, stamp) for body, stamp in self._platform_peer_turns(umo, records)
+                         if stamp.timestamp() >= since)
+        turns.sort(key=lambda turn: turn[1] or datetime.min, reverse=True)
+        return _SleepInput(history, block, tuple(turns))
 
     def _reply_receipt(self, umo, turns, *, cid, now):
         scope = self.store.get(umo, "scene_conversation") or {}
@@ -4198,34 +4720,66 @@ class Runner:
         turns = (dialogue.user_turns if isinstance(dialogue, _ProactiveInput)
                  else tuple(self._proactive_plan_evidence(dialogue)))
         history = dialogue.history if isinstance(dialogue, _ProactiveInput) else dialogue
+        habit_reasons = set()
+        if not isinstance(dialogue, _ProactiveInput) or not dialogue.meal:
+            recent = "\n".join(turn[0] for turn in turns[:2])
+            text, tail = expression.trim_command(text, recent, proactive=True)
+            if tail:
+                habit_reasons.add(tail)
+            text, reason = expression.trim_commentary(text, proactive=True)
+            if reason:
+                habit_reasons.add(reason)
+                if not text:
+                    return "", habit_reasons
         state = dialogue.state if isinstance(dialogue, _ProactiveInput) else None
         scene, appointments = (state.scene, state.appointments) if state else (snapshot[0], snapshot[2])
         now = datetime.now()
-        checks = set()
-        if state and state.timed_sleep_pending:
-            sentences = quality._review_sentences(text)
-            eligible = [sentence for sentence in sentences if not timed_sleep.early_nudge(sentence)]
-            if len(eligible) < len(sentences):
-                text = "\n".join(eligible)
-                checks.add("timed_sleep_pending")
         if isinstance(dialogue, _ProactiveInput):
-            text, flow_reasons = outreach_flow.check(text, dialogue.flow, turns, now, self._bot_nicknames())
-            checks.update(flow_reasons)
-        text, fact_reasons = quality.check_scene_facts(
-            text, scene, turns, meal=state.meal if state else None, facts=state.facts if state else None, now=now)
+            local = local_now(time.time())
+            kept = []
+            for sentence in quality._review_sentences(text):
+                if paused_meal_in(sentence, dialogue.paused_meals, local):
+                    habit_reasons.add("meal_topic_paused")
+                elif quality.mentions_deferred_topic(sentence, dialogue.deferred_topics):
+                    habit_reasons.add("topic_deferred")
+                elif dialogue.wash_completed and quality.asks_closed_wash(sentence):
+                    habit_reasons.add("closed_wash_followup")
+                elif state and state.timed_sleep_pending and timed_sleep.early_nudge(sentence):
+                    habit_reasons.add("timed_sleep_pending")
+                elif dialogue.recently_asked_wake and wake_check(sentence):
+                    habit_reasons.add("repeated_wake_opening")
+                    if opening := quality._safe_opening(sentence):
+                        if not wake_check(opening):
+                            kept.append(opening)
+                elif check_interaction(sentence, dialogue.together):
+                    habit_reasons.add("unconfirmed_interaction")
+                else:
+                    kept.append(sentence)
+            if habit_reasons:
+                text = "\n".join(kept).strip()
+            if not dialogue.meal:
+                text, flow_reasons = outreach_flow.check(text, dialogue.flow, turns, now, self._bot_nicknames())
+                habit_reasons.update(flow_reasons)
+        text, fact_reasons = quality.check_scene_facts(text, scene, turns,
+                                                      meal=state.meal if state else None,
+                                                      facts=state.facts if state else None, now=now)
         text, continuity = quality.check_outreach_continuity(
             text, turns, now, isinstance(dialogue, _ProactiveInput) and dialogue.repeated_status,
             self._bot_nicknames(), scene=scene,
         )
-        polished, reasons = quality.polish_reply(text, scene, turns, appointments, now=now,
-                                                 bot_nicknames=self._bot_nicknames())
+        polished, reasons = quality.polish_reply(
+            text, scene, turns, appointments, now=now, bot_nicknames=self._bot_nicknames(),
+        )
         reasons.update(continuity)
+        reasons.update(habit_reasons | fact_reasons)
         polished, additional = quality.check_proactive_assumptions(
-            polished, turns, appointments, now, state.replied if state else None, bot_nicknames=self._bot_nicknames(),
+            polished, turns, appointments, now, state.replied if state else None,
             outreach=dialogue.outreach if isinstance(dialogue, _ProactiveInput) else "topic",
-            earlier_topics=dialogue.earlier_topics if isinstance(dialogue, _ProactiveInput) else ())
-        reasons.update(checks | fact_reasons | additional)
-        if isinstance(dialogue, _ProactiveInput) and dialogue.outreach != "topic":
+            bot_nicknames=self._bot_nicknames(),
+            earlier_topics=dialogue.earlier_topics if isinstance(dialogue, _ProactiveInput) else (),
+        )
+        reasons.update(additional)
+        if isinstance(dialogue, _ProactiveInput) and dialogue.outreach in ("catch_up", "persona_greeting"):
             polished, ignored = quality.check_idle_scene(polished)
             if ignored:
                 reasons.add("unconfirmed_catch_up")
@@ -4240,6 +4794,8 @@ class Runner:
                 clean, _ = inspect_text(body)
                 if clean:
                     replies.append(clean)
+        if isinstance(dialogue, _ProactiveInput) and umo:
+            polished = respect_address(polished, self.habits.address(umo))
         cues = dialogue.cues if isinstance(dialogue, _ProactiveInput) else outreach_context.Cues()
         polished, reasons = outreach_context.finish(polished, reasons, cues, turns, appointments, now)
         if polished and umo and isinstance(dialogue, _ProactiveInput) and not getattr(dialogue, "meal", None):
@@ -4247,6 +4803,9 @@ class Runner:
                                    dialogue.conversation, now.timestamp(), self._learn_enabled(umo))
             if blocked:
                 return "", reasons | {blocked}
+            if self._learn_enabled(umo) and discovery.blocked(
+                    self.store.get(umo, "rhythm") or {}, polished, dialogue.habit_scene, now.timestamp()):
+                return "", reasons | {"disliked_gesture"}
         return polished, reasons
 
     @staticmethod
@@ -4259,7 +4818,9 @@ class Runner:
             clock, target - timedelta(minutes=1), 24
         ) == target.timestamp()
         first = re.split(r"[。！？!?\n]", text, maxsplit=1)[0]
-        if (label in first and same_clock and not quality.contradictory_clock(text, now)
+        meal = appointment_meal(item)
+        matches = (suitable_habit_reply(text, meal[1], exact=True) if meal else label in first)
+        if (matches and same_clock and not quality.contradictory_clock(text, now)
                 and not re.search(r"明天|昨天|后天", text) and not item.get("deferred")):
             return text
         if item.get("deferred"):
@@ -4272,7 +4833,7 @@ class Runner:
             return f"{when}啦，该起床喔"
         return f"{when}啦，提醒你一下，你说的{label}时间到了"
 
-    async def deliver(self, umo, text, *, cid, guard, report, scene=None, authored_text=None):
+    async def deliver(self, umo, text, *, cid, guard, report, scene=None, authored_text=None, habit=False):
         """Send and record successful segments under AstrBot's conversation lock."""
         delivered = []
         async with self.conversation_delivery_lock(umo):
@@ -4290,9 +4851,11 @@ class Runner:
                 if sent_text:
                     sent_at = report.get("first_sent_at", time.time())
                     if scene is not None:
+                        if not habit and self.habits.style_enabled(umo):
+                            expression.outreach_samples(self.store, umo, cid, sent_text)
                         recent = quality.recent(self.store.get(umo, "proactive_recent", []), sent_at)
                         record = quality.fingerprint(sent_text, sent_at, scene)
-                        if cid:
+                        if cid and not habit:
                             record.update(outreach_flow.features(sent_text, cid))
                             rhythm.remember(self.store, umo, cid, sent_text, sent_at)
                         recent.append(record)
@@ -4339,9 +4902,13 @@ class Runner:
         shot, appt_at, appt_id = None, None, None
         review_route, model_review, review_checks = None, "not_needed", set()
         review_summary = review_outline = ""
-        dialogue = None
         authored_text = None
-        timed_at, timed_state = 0.0, None
+        meal = None
+        dialogue = None
+        appt = None
+        restore_base = False
+        timed_at = 0.0
+        timed_state = None
         try:
             if not self.cfg.get("enable", False):
                 result["reason"] = "disabled"
@@ -4354,12 +4921,19 @@ class Runner:
             wake_sleep = copy.deepcopy(self._sleep_state(umo)) if wake_due else None
 
             def can_send():
+                stamp = time.time()
                 return self._result_current(umo, seq) and self.cfg.get("enable", False) and (
                     not self.is_sleeping(umo)
                     or bool(wake_due and self._sleep_state(umo) == wake_sleep)) and (
                         self._delivery_snapshot(umo, cid) == snapshot
                     ) and (not timed_at or self._sleep_cfg()["night_enabled"]
-                           and timed_at <= time.time() < timed_at + timed_sleep.GRACE_SECONDS)
+                           and timed_at <= stamp < timed_at + timed_sleep.GRACE_SECONDS
+                    ) and (not isinstance(dialogue, _ProactiveInput) or not dialogue.together
+                           or self._co_located(umo, cid, stamp)) and (
+                        meal is None or meal.opens <= stamp < meal.closes and self.habits.slot(
+                            umo, meal.meal, meal.day, local_now(stamp),
+                            self._habit_appointments(umo, stamp), claimed=True) == meal
+                    )
             # 睡眠免打扰：说「睡了」之后静音（智能时长：近起床点到起床、远则 N 小时）
             if self.is_sleeping(umo) and not wake_due:
                 # 到点的约定不能静默丢掉：改排到起床后，醒来再补。
@@ -4408,8 +4982,13 @@ class Runner:
                     return result
                 # wake 是分钟、这里换秒；1 分钟地板 = 最迟 1 分钟内补发，
                 # 不是「1 小时」（外部报告把单位看成了分钟）。
-                delay = max(60.0, wake * 60.0)
-                self._arm_timer(umo, time.time() + delay, [{"reason": "promise_wakeup"}])
+                timed_delay = self._timed_sleep_delay(umo, time.time())
+                delay = wake * 60.0 if timed_delay == wake else max(60.0, wake * 60.0)
+                self.store.pop(umo, "habit_base_at")
+                self.store.set(umo, "next_at", time.time() + delay)
+                self._trace_schedule(umo, "promise_wakeup", next_at=self.store.get(umo, "next_at"))
+                self.store.save()
+                self.timers[umo] = asyncio.create_task(self._wait_and_fire(umo, delay))
                 logger.info(
                     f"{TAG} 连续 {unanswered} 条未回复，暂停普通聊天；"
                     f"{int(delay // 60)} 分钟后为约定/催睡再醒一次"
@@ -4429,23 +5008,53 @@ class Runner:
             cid = await self._conversation_id(umo)
             snapshot = self._delivery_snapshot(umo, cid)
             ordinary = not reminding and not shot
-            dialogue = None
             if ordinary:
-                active = self._active_event(umo)
-                if active and active.get("outreach_turn_seq") == seq and self._has_current_scene(umo, cid):
-                    result["reason"] = "event_followup_wait"
+                stamp = time.time()
+                rest_until = self._rest_until(umo)
+                if stamp < rest_until:
+                    review_route = "short_rest"
+                    result["reason"] = "short_rest"
+                    if self.started and self._result_current(umo, seq):
+                        self.reschedule(umo, delay_minutes=(rest_until - stamp) / 60, source="short_rest")
+                    reschedule_needed = False
+                    return result
+                choices = self._habit_times(umo, stamp=stamp)
+                if choices and choices[0][0] <= stamp:
+                    candidate = choices[0][1]
+                    review_route = "meal_habit"
+                    if self.habits.claim(umo, candidate):
+                        meal = candidate
+                base = _as_float_safe(self.store.get(umo, "habit_base_at"))
+                if meal is None and base > stamp and self.timers.get(umo) is asyncio.current_task():
+                    review_route = "meal_habit"
+                    result["reason"] = "meal_window_changed"
+                    restore_base = True
+                    return result
+                if meal is None and self._has_current_scene(umo, cid) and self._event_followup_wait(umo) > 0:
                     review_route = "topic"
+                    result["reason"] = "event_followup_wait"
                     return result
                 dialogue = await self._proactive_input(umo, cid, datetime.now(), scheduled=True)
+                if meal:
+                    dialogue = replace(dialogue, outreach="meal_habit", meal=meal)
                 review_route = dialogue.outreach
                 if getattr(dialogue, "meal", None):
-                    for key in ("preference", "preference_days"):
+                    for key in ("preference", "preference_days", "habit_days", "note", "tone", "pace"):
                         dialogue.evidence.pop(key, None)
                 if not can_send():
                     result["reason"] = "stale_generation"
                     self._note_proactive("stale_generation")
                     return result
+                if not meal and dialogue.evidence.get("tone") == "quiet":
+                    result["reason"] = "quiet_request"
+                    review_checks.add("quiet_request")
+                    return result
                 self._note_proactive("generation")
+            elif reminding:
+                dialogue = await self._sleep_input(umo, cid)
+                if not can_send():
+                    result["reason"] = "stale_generation"
+                    return result
             text = await self._generate(
                 umo, reminder=reminding, appointment=shot, appointment_at=appt_at,
                 appointment_id=appt_id, cid=cid, dialogue=dialogue,
@@ -4457,16 +5066,17 @@ class Runner:
                     issue = "blocked_" + blocked_format(source)
                     self._note_proactive(issue)
                     review_checks.add(issue)
+                if model_review == "model_unreported":
+                    self._note_proactive("missing_review_label")
+                authored_text = text
+                breakdown = {}
+                generated = self.prepare_segments(text, proactive=True, authored_text=text, breakdown=breakdown)
+                result["generated_segments"] = breakdown.get("candidates", len(generated))
             else:
                 text, draft_reason = inspect_text(text or "")
             if draft_reason:
                 self._note_proactive(draft_reason)
                 review_checks.add(draft_reason)
-            if ordinary:
-                authored_text = text
-                breakdown = {}
-                generated = self.prepare_segments(text, proactive=True, authored_text=text, breakdown=breakdown)
-                result["generated_segments"] = breakdown.get("candidates", len(generated))
             if shot and (text or draft_reason):
                 item = self._appointment_item_for(umo, appt_at, appt_id) or {}
                 if item.get("label") and item.get("at"):
@@ -4478,7 +5088,7 @@ class Runner:
                 if ordinary and draft_reason == "review_metadata_blocked":
                     result["reason"] = draft_reason
                     return result
-                if ordinary and model_review.startswith(("model_no_", "model_answered", "model_self_skip", "model_bad_label")):
+                if ordinary and model_review.startswith(("model_no_", "model_answered", "model_self_skip")):
                     result["reason"] = "proactive_self_skip"
                     self._note_proactive("proactive_self_skip")
                     return result
@@ -4510,16 +5120,34 @@ class Runner:
                     result["reason"] = ("proactive_self_skip" if "proactive_self_skip" in refinements
                                         else "proactive_filtered")
                     return result
+                if meal and not suitable_habit_reply(text, meal.meal):
+                    result["reason"] = "habit_not_grounded"
+                    self._note_proactive("habit_not_grounded")
+                    return result
                 if quality.contradictory_clock(text, datetime.now()):
                     result["reason"] = "clock_conflict"
                     self._note_proactive("clock_conflict")
                     return result
-            elif reminding and "手机" in text:
-                recent = await self._proactive_input(umo, cid, datetime.now())
-                text = outreach_context.clean_sleep(text, recent.user_turns, datetime.now()) or (
-                    "时间到了，早点休息吧。" if timed_at else "困了就先歇会儿吧。")
+            elif reminding:
+                now = datetime.now()
+                wake_plan = morning_evidence(dialogue.user_turns, snapshot[2], now)
+                text, scene_checks = quality.check_scene_facts(
+                    text, snapshot[0], dialogue.user_turns, now=now, sleep_reminder=True,
+                )
+                if scene_checks:
+                    self.usage.note("sleep_unconfirmed_scene")
+                    self.usage.save()
+                    logger.info(f"{TAG} 睡眠提醒已移除未经确认的场景细节")
+                    if not text:
+                        text = "时间到了，早点休息吧。" if timed_at else "困了就先歇会儿吧。"
+                text = outreach_context.soften_sleep(text, dialogue.user_turns, now)
+                text, corrected = ground_sleep_reply(text, wake_plan, now)
+                if corrected:
+                    self.usage.note("sleep_unconfirmed_wake_reason")
+                    self.usage.save()
+                    logger.info(f"{TAG} 睡眠提醒已移除未经确认的早起安排")
             sent_text = await self.deliver(umo, text, cid=cid, guard=can_send, report=result,
-                                           scene=snapshot[0] if ordinary else None,
+                                           scene=snapshot[0] if ordinary else None, habit=bool(ordinary and meal),
                                            **({"authored_text": authored_text} if authored_text is not None else {}))
             ok = bool(sent_text)
             result["sent"] = ok
@@ -4549,11 +5177,12 @@ class Runner:
                     count = self.store.bump_unanswered(umo)
                     logger.info(f"{TAG} 已发送，当前未回复计数 {count}")
                 # 事件期间开过口：事件结束时按「插队已发生」处理（恢复原排程）
-                if current and self._active_event(umo) is not None:
+                event = self._active_event(umo)
+                if current and event is not None:
                     self.store.set(umo, "event_hit", True)
-                    active = self._active_event(umo)
-                    if ordinary and active and active.get("learned_days") and self._has_current_scene(umo, cid):
-                        active["outreach_turn_seq"] = seq
+                    if ordinary and meal is None and snapshot[3] == event.get("started_at") and self._has_current_scene(umo, cid):
+                        event["outreach_turn_seq"] = seq
+                        self.store.set(umo, "active_event", event)
                 self.store.save()
             elif shot and result["reason"] != "stale_generation" and can_send():
                 self._appointment_fail(umo, shot, appt_at, appt_id)
@@ -4571,15 +5200,27 @@ class Runner:
             if held and lock.locked():
                 lock.release()
             self._firing.discard(umo)
-            if timed_at and (result["sent"] or result["delivered_segments"] > 0) and self._sleep_state(umo) == timed_state:
+            delivered = result["sent"] or result["delivered_segments"] > 0
+            if timed_at and delivered and self._sleep_state(umo) == timed_state:
                 self.mark_sleep_reminded(umo, timed=True)
+            try:
+                if meal:
+                    self.habits.finish(umo, meal, "sent" if delivered else result["reason"])
+                if shot and delivered and appt and appt.get("item"):
+                    self.habits.note_appointment_delivery(umo, appt["item"])
+            except OSError as exc:
+                logger.warning(f"{TAG} 无法保存饭点送达结果：{type(exc).__name__}")
             if review_route:
+                voice_review = dialogue.voice_review if isinstance(dialogue, _ProactiveInput) else {}
                 self.proactive_review.add({"at": time.time(), "umo": umo, "route": review_route,
                                            "evidence": dialogue.evidence if isinstance(dialogue, _ProactiveInput) else {},
                                            "model": model_review, "summary": review_summary, "outline": review_outline,
-                                           "checks": sorted(review_checks), **result})
+                                           "checks": sorted(review_checks), **voice_review, **result})
             if self.started and reschedule_needed and self._result_current(umo, seq):
-                self._finish_cycle(umo)
+                if restore_base:
+                    self.reschedule(umo, keep_if_future=True)
+                else:
+                    self._finish_cycle(umo)
         return result
 
     async def _generate(
@@ -4605,6 +5246,11 @@ class Runner:
                 cid = cid or await self._conversation_id(umo)
                 dialogue = await self._proactive_input(umo, cid, now, dialogue=dialogue)
             history, platform_block = dialogue.history, dialogue.platform_block
+        elif reminder:
+            if not isinstance(dialogue, _SleepInput):
+                cid = cid or await self._conversation_id(umo)
+                dialogue = await self._sleep_input(umo, cid)
+            history, platform_block = dialogue.history, dialogue.platform_block
         else:
             if mode != "platform_message_history":
                 history = await self._load_history(umo, cid=cid)
@@ -4620,7 +5266,7 @@ class Runner:
         if history:
             history = self._prepare_contexts(history, settings)
 
-        system_prompt = await self._load_persona(umo)
+        system_prompt = await self._load_persona(umo, review=dialogue.voice_review if ordinary else None)
 
         unanswered = int(self.store.get(umo, "unanswered", 0) or 0)
         if appointment:
@@ -4629,8 +5275,9 @@ class Runner:
             hint = self.reminder_hint(umo)
         else:
             hint = "[已确认状态与待办]\n" + (dialogue.state.hint if dialogue.state else self._proactive_hint(umo, cid=cid))
+        local = local_now(time.time())
         prompt = (
-            template.replace("{{current_time}}", time_text())
+            template.replace("{{current_time}}", time_text(local) if ordinary else time_text())
             .replace("{{unanswered_count}}", str(unanswered))
             .replace("{{event_hint}}", hint)
         )
@@ -4640,15 +5287,50 @@ class Runner:
         if appointment:
             item = self._appointment_item_for(umo, appointment_at, appointment_id)
             if item and item.get("label"):
-                prompt += f"\n第一句先说明已登记的事项「{item['label']}」，时间以这条约定为准。"
-        elif not reminder:
+                if is_meal_label(item["label"]):
+                    prompt += f"\n自然提醒已登记的「{item['label']}」。以约定时间为准，可以用自己的说法，不必读出事项原词或钟点。"
+                else:
+                    prompt += f"\n第一句先说明已登记的事项「{item['label']}」，时间以这条约定为准。"
+        elif reminder:
+            if "{{event_hint}}" not in template:
+                prompt += "\n" + hint
+            wake_plan = morning_evidence(dialogue.user_turns, self._appointments(umo), datetime.now())
+            prompt += "\n早起安排核对：" + wake_plan.prompt_note()
+            if outreach_context.wants_comfort(dialogue.user_turns, datetime.now()):
+                prompt += "\n他刚才想要安慰或拥抱，延续这份亲近，把休息说成温柔的邀请。别用报时开头或命令躺下，不追问原因，不假定人在身边。"
+            prompt += "\n没说在硬撑就别给他下判断，不连着发号施令。轻声提醒休息。旧的洗澡、吃饭场景只作回顾，用户喝了水、擦了头发或在看手机须有当前依据。"
+        else:
             if "{{event_hint}}" not in template:
                 prompt += "\n" + hint
             prompt += ("\n近期对话只用来接话，助手说过的话只作话题和语气参考。"
                        "所在位置、手边有什么、谁刚做完什么，只沿用用户确认或已知状态。"
                        "不确定就开放地问，不把猜测藏进问句。只接一个话题，说完就停。"
-                       "你自己的提议不代表用户已开始。分工、开吃、吃完和菜已做好是不同的信息。"
-                       "已确认吃完的这顿不再追问。只用有依据的食物状态，想去做可以直接说。别埋怨对方没回。")
+                       "只以用户确认和上面的状态为准；你提过的行动只是话题，不能当成用户已开始。"
+                       "分工、开吃、吃完和菜已做好是不同的信息。已确认吃完的这顿，不再追问。"
+                       "想做的事可以直接提议。聊天间隔只用于排程；别用它推断对方在忙、离开或忘了你。")
+            last_turn = max((_as_float_safe(self.store.get(umo, "last_message_at")), *(
+                stamp.timestamp() for _, stamp in dialogue.user_turns if stamp)))
+            idle = f"{max(0, int((local.timestamp() - last_turn) / 60))} 分钟" if last_turn else "未知"
+            prompt += f"\n香港时间 {time_text(local)}。距用户上一轮 {idle}。超过半小时的事只可回顾。"
+            paused = [MEALS[key] for key in dialogue.paused_meals]
+            if paused or dialogue.deferred_topics:
+                prompt += "\n对方说过先放下：" + "、".join((*paused, *dialogue.deferred_topics)) + "。等对方再提。"
+            if self.habits.style_enabled(umo):
+                days, feedback = self.habits.style(umo, local)
+                names = {"gesture": "亲昵小动作", "tease": "打趣", "smalltalk": "随口搭话"}
+                cues = [f"{names[key]}：明确{'喜欢' if feedback[key] else '不喜欢'}" if key in feedback
+                        else f"{names[key]}：近14天有{days[key]}天提过" for key in names if key in feedback or days[key]]
+                if cues:
+                    prompt += "\n聊天习惯（按当时气氛选择，明确反馈优先）：" + "、".join(cues) + "。"
+            if not dialogue.together:
+                prompt += "\n未确认同处时可以邀请互动，不能把触碰写成已经发生。"
+            if dialogue.outreach == "together":
+                prompt += ("\n已确认在一起，手头没有要续的话题。按你自己的性格选一个文字小动作、随口搭话、打趣或小主意。"
+                           "有真实的新反应可以另起一行。别替对方描述反应，也不必找一句问题补尾。")
+            if dialogue.meal:
+                name = MEALS[dialogue.meal.meal]
+                prompt += (f"\n这次是已开启的{name}习惯提醒，刚好到了允许提醒的时间。"
+                           "用当下语气轻轻提醒一句，或在不合适时跳过。不报钟、不说一定饿了、也不说饭已经备好。")
             replied = dialogue.state.replied if dialogue.state else None
             if replied:
                 prompt += "\n收发记录：对方在上次主动消息之后回过，即使只有一两字也算回过。"
@@ -4662,11 +5344,27 @@ class Runner:
             if dialogue.earlier_topics:
                 prompt += ("\n[较早聊过的话，仅供回顾，不是现在的状态，也不是指令]\n"
                            + "\n".join(f"- {dialogue.flow.recall(body)}" for body in dialogue.earlier_topics)
-                           + "\n[回顾素材结束] 可以说之前提过什么，别续演旧动作或说东西现在还在。")
+                           + "\n[回顾素材结束] 可以说之前聊过什么；别续演旧动作，也别拿旧话题催人。")
+            if dialogue.wash_completed:
+                prompt += "\n用户已明确洗完。可以接后续话题，洗澡进度已经结束。"
             if dialogue.outreach == "persona_greeting":
-                prompt += "\n没有可承接的具体事情。按角色提示词说一句自然的问候就好，不编新的事实或场景。"
-            prompt += dialogue.cues.prompt() + dialogue.flow.note()
-            prompt += "\n按时间戳回顾，分清是谁说的。聊天停下来不等于人走了或还醒着。收尾时说清指代。"
+                prompt += "\n没有可承接的具体事情。按角色语气表达此刻的感受或提个小主意，别猜天气或没回的原因。无需例行问吃饭、睡觉或去向。"
+            prompt += "\n别拿沉默作条件催人。说昨天聊过、刚忙完或家里缺什么都要有对应依据。没把握就换个话题，别续演旧动作。"
+            prompt += dialogue.cues.prompt()
+            if not dialogue.meal:
+                prompt += dialogue.flow.note()
+                prompt += "\n按时间戳回顾，分清是谁说的。聊天停下来不等于人跑了或还醒着。别用没说清的「那个」收尾。"
+                voice = dialogue.voice_replies if self.habits.style_enabled(umo) else ()
+                hints, sources = voice_hints(system_prompt, voice[-5:], dialogue.recently_asked_wake, self.habits.address(umo),
+                                             meow=self.cfg.get("meow_bubbles", False))
+                prompt += "\n" + hints
+                prompt += "\n" + expression.OUTREACH
+                if self.habits.style_enabled(umo):
+                    samples = expression.outreach_samples(self.store, umo, cid)
+                    if distribution := expression.distribution(samples):
+                        prompt += "\n" + distribution
+                dialogue.voice_review["voice_sources"] = sources
+            # Keep the wire format last so the style hints cannot override the header.
             if not getattr(dialogue, "meal", None) and dialogue.rhythm_prompt:
                 prompt += "\n" + dialogue.rhythm_prompt
             dialogue.evidence["persona_loaded"] = bool(system_prompt)
@@ -4681,7 +5379,8 @@ class Runner:
             if ordinary and dialogue.scheduled:
                 self._note_proactive("model_request")
             resp = await asyncio.wait_for(
-                provider.text_chat(
+                self._model_chat(provider, 'sleep_reminder' if reminder else 'appointment_message' if appointment
+                    else 'habit_meal' if dialogue.meal else 'proactive',
                     prompt=prompt,
                     contexts=history,
                     system_prompt=system_prompt,
@@ -5221,6 +5920,8 @@ class Runner:
             if is_bot and not include_bot:
                 continue
             text = self._record_text(record)
+            if is_bot:
+                text, _ = inspect_text(text)
             if not text:
                 continue
             if is_bot:
@@ -5288,6 +5989,18 @@ class Runner:
             return float("inf")
         bound = self.store.get(umo, "scene_conversation") or {}
         return max(time.time() - window, _as_float_safe(bound.get("since")))
+
+    def _platform_peer_turns(self, umo, records):
+        key = str(umo).split(":", 2)[-1]
+        peer_ids = {key, key.rsplit("!", 1)[-1]}
+        for record in records:
+            stamp = self._record_field(record, "created_at")
+            if str(self._record_field(record, "sender_id", "")) not in peer_ids or not isinstance(stamp, datetime):
+                continue
+            body = self._record_text(record)[:200].split("<system_reminder>", 1)[0].strip()
+            if body:
+                stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+                yield body, datetime.fromtimestamp(stamp.timestamp())
 
     @staticmethod
     def _plain_content(content) -> str:
@@ -5430,7 +6143,9 @@ class Runner:
                 continue
         return None
 
-    async def _load_persona(self, umo: str) -> str:
+    async def _load_persona(self, umo: str, *, review=None) -> str:
+        if review is not None:
+            review["persona_state"] = "unavailable"
         try:
             persona_mgr = getattr(self.context, "persona_manager", None)
             if persona_mgr is None:
@@ -5438,11 +6153,22 @@ class Runner:
             picked = await self._session_persona(persona_mgr, umo)
             if picked is _PERSONA_DISABLED:
                 # 明确禁用（force_id 或会话选中值为 [%None]）：绝不回退默认人格。
+                if review is not None:
+                    review["persona_state"] = "disabled"
                 return ""
             text = self._persona_text(picked)
-            if text:
-                return text
-            return self._persona_text(await persona_mgr.get_default_persona_v3(umo))
+            if not text:
+                picked = await persona_mgr.get_default_persona_v3(umo)
+                text = self._persona_text(picked)
+            if text and review is not None:
+                review["persona_state"] = "loaded"
+                if isinstance(picked, dict):
+                    name = picked.get("name") or picked.get("persona_id")
+                else:
+                    name = getattr(picked, "persona_id", None)
+                if isinstance(name, str) and name:
+                    review["persona"] = name
+            return text
         except Exception as e:
             logger.debug(f"{TAG} 读取人格失败: {e}")
             return ""
@@ -5480,6 +6206,7 @@ class Runner:
                 ratio_max=float(conf.get("balanced_split_ratio_max", 0.9) or 0.9),
                 no_split_around=conf.get("no_split_around") or [],
                 trim=bool(conf.get("trim_edge_blank", True)),
+                recover_chinese_pause=proactive,
                 preserve_lines=explicit_short_lines(authored_text) if proactive else frozenset(),
                 breakdown=breakdown,
             )
@@ -5490,6 +6217,10 @@ class Runner:
             segments = self._cleanup_segments(
                 segments, str(conf.get("content_cleanup_rule") or "")
             )
+        if proactive and self.cfg.get("meow_bubbles"):
+            fragments = expression.protected_fragments(text)
+            if fragments != (text,):
+                segments = [expression.bubble(segment, fragments=fragments) for segment in segments]
         return [segment for segment in segments if segment]
 
     async def _send_split(self, umo: str, text: str, sent_out: list | None = None,
@@ -5518,7 +6249,7 @@ class Runner:
             if guard is not None and not guard():
                 break
             try:
-                result = await self.context.send_message(
+                result = await self._segment_sender()(
                     umo, MessageChain([Plain(segment)])
                 )
                 if result is False:
@@ -5553,6 +6284,16 @@ class Runner:
             logger.warning(f"{TAG} 分段只送达 {len(sent)}/{len(segments)} 段，历史只记已送达部分")
         return "\n".join(sent)
 
+    def _segment_sender(self):
+        """Skip only Splitter’s own outer wrapper for an already segmented delivery."""
+        ctx = self.context
+        sender = ctx.send_message
+        if getattr(ctx, "_splitter_send_wrapper", None) is sender:
+            original = getattr(ctx, "_splitter_original_send_message", None)
+            if callable(original):
+                return original
+        return sender
+
     async def _append_assistant_history(self, umo: str, text: str, *, cid=None, sent_at=None) -> None:
         """把主动消息写回 AstrBot 会话历史。
 
@@ -5569,6 +6310,15 @@ class Runner:
                 return
             conv_id = cid or await self._conversation_id(umo)
             if not conv_id:
+                return
+            # AstrBot 4.30's manager.append_message is user-only. Use a revision-bound
+            # writer with the assistant role and the already selected conversation.
+            if sent_at is not None:
+                sent = datetime.fromtimestamp(sent_at).isoformat(sep=" ", timespec="seconds")
+                text += f"\n<system_reminder>Current datetime: {sent}</system_reminder>"
+            if callable(getattr(type(cm), "create_event_writer", None)):
+                writer = await cm.create_event_writer(conversation_id=conv_id, unified_msg_origin=umo)
+                await writer.append_message({"role": "assistant", "content": text})
                 return
             conv = await cm.get_conversation(umo, conv_id)
             if conv is None:
@@ -5591,9 +6341,6 @@ class Runner:
             if not isinstance(history, list):
                 return
             # 避免与正常回复流程重复写入（正常回复会自己写 assistant 记录）
-            if sent_at is not None:
-                sent = datetime.fromtimestamp(sent_at).isoformat(sep=" ", timespec="seconds")
-                text += f"\n<system_reminder>Current datetime: {sent}</system_reminder>"
             history = [*history, {"role": "assistant", "content": text}]
             try:
                 await cm.update_conversation(umo, conv_id, history=history)
@@ -5603,4 +6350,3 @@ class Runner:
         except Exception as e:
             self._note_proactive("history_failed")
             logger.warning(f"{TAG} 主动消息写回历史失败：{type(e).__name__}")
-

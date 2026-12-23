@@ -31,7 +31,7 @@ MAX_TOKENS = 32
 LOGIN_MAX_FAILS = 5
 LOGIN_WINDOW = 300
 # 这些 GET 接口需要读 query（其余 GET 一律 fn()）
-_QUERY_METHODS = {"probability", "decisions", "proactive-review"}
+_QUERY_METHODS = {"probability", "decisions", "proactive-review", "habits"}
 
 
 class _SignalSafeServer(uvicorn.Server if uvicorn else object):
@@ -290,6 +290,8 @@ class PanelHttpServer:
             "tasks": ("tasks", "GET"),
             "decisions": ("decisions", "GET"),
             "proactive-review": ("proactive_review", "GET"),
+            "habits": ("habits", "GET"),
+            "habits/save": ("habits_save", "POST"),
             "config": ("config_get", "GET"),
             "config/save": ("config_save", "POST"),
             "reload": ("reload", "POST"),
@@ -331,8 +333,9 @@ class PanelHttpServer:
                 data = fn(query) if handler_name in _QUERY_METHODS else fn()
                 if handler_name == "proactive_review":
                     if not self._password():
-                        data = {**data, "items": [{k: v for k, v in item.items() if k != "summary"}
+                        data = {**data, "items": [{k: v for k, v in item.items() if k not in ("summary", "persona")}
                                                  for item in data["items"]]}
+                if handler_name in ("proactive_review", "habits"):
                     return JSONResponse({"status": "ok", "data": data}, headers={"Cache-Control": "no-store"})
             else:
                 body = await self._json(request)

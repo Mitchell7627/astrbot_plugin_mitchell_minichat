@@ -139,6 +139,14 @@ _COOL_WATER = re.compile(r"水(?:都|已经|快|有点){0,3}(?:要)?凉")
 _OTHER_SOAK = re.compile(r"茶|咖啡|燕麦|泡面|泡脚|泡茶|泡衣服")
 _HYPOTHETICAL = re.compile(r"如果|假如|要是|洗澡的话|泡澡的话|洗澡时|泡澡时|下次.{0,8}(?:洗澡|泡澡)")
 _BATH_DETAIL = re.compile(r"头发|擦干|毛巾|换衣|水温|别着凉")
+_WASH_FINISHED = re.compile(
+    r"^(?:我们|我|哥哥)?(?:早就|刚刚|已经|终于|总算|刚)?"
+    r"(?:洗完(?:澡)?|泡完(?:澡)?|洗好澡)[了咯啦喵呀哦呢]+(?=$|\s|抱抱|贴贴)"
+)
+_WASH_STARTED = re.compile(
+    r"^(?:我们|我|哥哥)?(?:现在|这会儿)?"
+    r"(?:(?:还在|正在|在)(?:洗澡|泡澡)|(?:又去|再去|去)(?:洗澡|泡澡)[了咯啦])"
+)
 _WASH_PROGRESS_QUESTION = re.compile(
     r"^(?:你|哥哥|姐姐)?\s*(?:现在|这会儿|已经|终于)?"
     r"(?:(?:澡)?(?:洗|泡)(?:完(?:澡)?|好澡)(?:了)?\s*(?:没有|没(?!有)|吗|么|吧)(?!必要|关系|问题|理由)|"
@@ -266,7 +274,7 @@ def _dessert_claims(clause, *, user=False):
     return claims
 
 
-def _recent_evidence(user_turns, bot_nicknames=()):
+def _recent_evidence(user_turns, bot_nicknames):
     personal, desserts, withdrawn = {}, set(), set()
     for body, _ in user_turns:
         body = _QUOTED.sub(" ", body)
@@ -313,10 +321,70 @@ def has_topic(scene, user_turns, appointments, now):
     return False
 
 
+def last_wash_completed(user_turns, now):
+    """Retain a user's completion as context without replaying the activity."""
+    for body, stamp in sorted(user_turns, key=lambda turn: turn[1] or now, reverse=True):
+        if stamp is None or not now - timedelta(hours=4) <= stamp <= now:
+            continue
+        for part in reversed(list(re.finditer(r"[^，,。！？!?；;\n]+", body))):
+            clause = part[0].strip()
+            if not clause:
+                continue
+            anchor = part.end() - 1
+            if (_SPECULATION.search(clause)
+                    or any(guard(body, anchor) for guard in (
+                        rules.is_reported_clause, rules.is_conditional_clause, rules.is_dream_clause))
+                    or rules.is_future_clause(body, anchor, prev_max=4)
+                    or rules.is_question_clause(body, anchor)):
+                continue
+            if _WASH_FINISHED.match(clause):
+                return True
+            if _WASH_STARTED.match(clause):
+                return False
+    return False
+
+
 def asks_closed_wash(text):
     visible = _QUOTED.sub(" ", text)
     return any(_WASH_PROGRESS_QUESTION.match(clause.strip()) for clause in _CLAUSE_BREAK.split(visible)
                if not _HYPOTHETICAL.search(clause) and not _OTHER_SOAK.search(clause))
+
+
+_DEFERRED_TOPIC = re.compile(
+    r"^(?:至于|关于)?(?:先聊|聊|讨论|看)?(?P<topic>[\u4e00-\u9fffA-Za-z0-9]{2,16}?)"
+    r"(?:这件事|的事|的话题)?(?:先|就)?(?:等会儿|待会儿|晚点|回头|改天|下次|以后)?"
+    r"(?:再说|再聊|再谈)[啦咯喵呀哦啊呢吧~～\s]*$"
+)
+_UNNAMED_TOPIC = re.compile(r"^(?:先|现在|晚点|等会|到时|那个|这个|这事|这件|这话题|这些|它|你|我)(?:\W|的?事|的话题)?$|(?:完|了|之后)$")
+
+
+def deferred_topics(user_turns, now):
+    """Use bounded user evidence, and release a topic when the user raises it again."""
+    deferred, newer = [], []
+    for body, stamp in sorted(user_turns, key=lambda turn: turn[1] or now, reverse=True):
+        if stamp and not now - timedelta(hours=4) <= stamp <= now:
+            continue
+        visible = _QUOTED.sub(lambda match: " " * len(match[0]), body)
+        for part in reversed(list(re.finditer(r"[^，,。！？!?；;\n]+", visible))):
+            if rules.is_reported_clause(body, part.start()) or rules.is_conditional_clause(body, part.start()):
+                continue
+            clause = part[0].strip()
+            match = _DEFERRED_TOPIC.fullmatch(clause)
+            if match:
+                topic = match["topic"]
+                if (topic not in deferred and not _UNNAMED_TOPIC.search(topic)
+                        and not any(topic.casefold() in recent for recent in newer)):
+                    deferred.append(topic)
+            elif not re.search(r"别|不要|不想聊|先不聊", clause):
+                newer.append(clause.casefold())
+            if len(deferred) == 3:
+                return tuple(deferred)
+    return tuple(deferred)
+
+
+def mentions_deferred_topic(text, topics):
+    visible = _QUOTED.sub(" ", text).casefold()
+    return any(topic.casefold() in visible for topic in topics)
 
 
 def affection_turns(user_turns):
@@ -497,7 +565,10 @@ def _verified_claim(claim, evidence, now):
 
 def _presence_evidence(scene, user_turns):
     for body, _ in user_turns:
-        body = _QUOTED.sub(" ", body)
+        correction = rules.away_correction(body)
+        body = _QUOTED.sub(lambda match: " " * len(match[0]), body)
+        if correction:
+            body = body[correction.end():]
         for clause in reversed(_CLAUSE_BREAK.split(body)):
             clause = clause.strip()
             if not clause or _NOT_FACT.search(clause) or _SPECULATION.search(clause):
@@ -506,6 +577,8 @@ def _presence_evidence(scene, user_turns):
                 return False
             if (_AWAY_POSITIVE.search(clause) or _TRIP_TARGET.search(clause) and clause.startswith(("我", "正在", "出发"))) and not _QUESTION.search(body.strip()):
                 return True
+        if correction:
+            return False
     return scene[0] == "away" or scene[3] == "returning" and scene[2] == "self"
 
 
@@ -713,6 +786,8 @@ _OBSERVED_DETAILS = re.compile(
     r"|(?P<dried>头发(?:也|已经|都|刚|还没){0,3}(?:擦(?:干)?了|吹干了)|(?:已|已经|刚|还没)擦(?:干了?|了)头发)"
     r"|(?P<phone>(?:还在|正在|在|继续)(?:看|刷|玩)手机)"
 )
+_SLEEP_PHONE_ASSUMPTION = re.compile(r"(?:别|不要)(?:再|又)?(?:硬撑着|接着|继续)?(?:看|刷|玩)手机")
+_SLEEP_OLD_BATH = re.compile(r"头发(?:要是|如果)?(?:还|没|不)?(?:潮|湿|干)|(?:擦|吹)干(?:头发)?|水声|吹风机")
 _DETAILS_REVERSED = {"dryer": ("没开", "关了"), "bath_sound": ("还在", "响着"),
                      "dried": ("还没",), "drank": ("还没",)}
 
@@ -770,7 +845,7 @@ def scene_facts(user_turns, now):
     return SceneFacts(face, tuple(facts.items()), tuple(details.items()))
 
 
-def check_scene_facts(text, scene, user_turns, *, meal=None, facts=None, now=None):
+def check_scene_facts(text, scene, user_turns, *, meal=None, facts=None, now=None, sleep_reminder=False):
     """Check concrete current premises at clause boundaries, keeping independent wording."""
     now = now or datetime.now()
     turns = tuple(user_turns)
@@ -779,6 +854,11 @@ def check_scene_facts(text, scene, user_turns, *, meal=None, facts=None, now=Non
     face = facts.face_wash
     objects = dict(facts.objects)
     details = dict(facts.details)
+    recent_bath = scene[1] == "shower" or sleep_reminder and last_wash_completed(
+        ((body, stamp) for body, stamp in turns if stamp and timedelta(0) <= now - stamp <= timedelta(minutes=30)), now,
+    )
+    desserts = _recent_evidence(((body, stamp) for body, stamp in turns
+                                 if stamp and timedelta(0) <= now - stamp <= timedelta(minutes=30)), ())[1] if sleep_reminder else ()
     kept, reasons = [], set()
     rejected = False
     for sentence in _review_sentences(text):
@@ -800,7 +880,12 @@ def check_scene_facts(text, scene, user_turns, *, meal=None, facts=None, now=Non
                 continue
             reason = None
             safe = safe or _IMAGINED.search(clause)
-            if not safe and not (_NOT_FACT.search(clause) or _OLD_SCENE.search(clause)):
+            if (sleep_reminder and not _FICTIONAL.search(visible.strip()) and not _OLD_SCENE.search(clause)
+                    and (not recent_bath and _SLEEP_OLD_BATH.search(clause) and not details.get("wet_hair")
+                         or _SLEEP_PHONE_ASSUMPTION.search(clause) and not details.get("phone")
+                         or _unconfirmed_dessert(clause, desserts))):
+                reason = "unconfirmed_scene_detail"
+            elif not safe and not (_NOT_FACT.search(clause) or _OLD_SCENE.search(clause)):
                 if meal.phase == "finished" and _MEAL_PROGRESS_QUESTION.match(clause) and meal.applies(clause, now):
                     reason = "closed_meal_followup"
                 elif (asks_closed_wash(clause) or re.match(r"(?:你|哥哥|姐姐)?\s*(?:洗完脸|脸洗完)(?:了)?(?:没|吗|么)", clause)
@@ -808,7 +893,7 @@ def check_scene_facts(text, scene, user_turns, *, meal=None, facts=None, now=Non
                     reason = "unconfirmed_wash_progress"
                 elif not _QUESTION.search(clause) and any(
                     details.get(kind) != affirmative for kind, affirmative in _observations(clause)
-                    if kind != "phone"
+                    if kind != "phone" or sleep_reminder
                 ):
                     reason = "unconfirmed_scene_detail"
                 elif any(not _confirmed_scene_fact(clause, hit, objects)
@@ -1045,7 +1130,7 @@ _PRESSURE_CONSEQUENCE = re.compile(
 _SILENCE_DEVICE = re.compile(r"耳机|喇叭|音响|扬声器|麦克风|直播|视频|音频|语音|设备|游戏|电视|静音|手机外放")
 _WAIT_GUILT = re.compile(
     r"等(?:着?你)?(?:回(?:复|话|消息))?等?得.{0,12}(?:呆毛.{0,4}蔫|委屈|生气|难过|快哭|快疯|心凉)|等得.{0,7}蔫"
-    r"|(?:我|人家|这边)?(?:都|已经|也)?快?等(?:你|得|到)?(?:快|都)?睡着|等了半天.{0,6}(?:就|只)(?:换来|等到)"
+    r"|(?:我|这边)?(?:都|已经|也)?快?等(?:你|得|到)?(?:快|都)?睡着|等了半天.{0,6}(?:就|只)(?:换来|等到)"
     r"|等你等了.{0,8}(?:好久|很久|半天)"
 )
 _CALL_FOR_REPLY = re.compile(r"(?:倒是|好歹)(?:也|先|就|来|跟我|给我){0,2}(?:说(?:句|句话|一声)|回(?:我|句话|一句|一声|话)|给(?:我|个)反应|吭(?:个|一)?声)")

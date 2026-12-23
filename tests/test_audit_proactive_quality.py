@@ -36,21 +36,29 @@ def test_incident_is_removed_from_visible_and_loaded_history():
     assert history[0]["content"] == INCIDENT
 
 
-async def test_old_draft_is_hidden_during_generation_but_kept_on_disk(plugin, umo):
-    from astrbot.core.agent.message import Message, TextPart, dump_messages_with_checkpoints
+@pytest.mark.parametrize("raw,visible", [
+    (INCIDENT, INCIDENT.split("\n\n")[0]),
+    ("[[RECALL/QUESTION|旧自检说明]]\n原来聊的是那本书呀", "原来聊的是那本书呀"),
+])
+async def test_old_draft_is_hidden_during_generation_but_kept_on_disk(plugin, umo, raw, visible):
+    from astrbot.core.agent.message import Message, TextPart
+    try:
+        from astrbot.core.agent.message import dump_messages
+    except ImportError:  # AstrBot 4.29
+        from astrbot.core.agent.message import dump_messages_with_checkpoints as dump_messages
     from astrbot.core.provider.entities import LLMResponse
 
     extras = {}
     event = SimpleNamespace(unified_msg_origin=umo, set_extra=extras.__setitem__, get_extra=extras.get)
-    old = Message(role="assistant", content=[TextPart(text=INCIDENT)])
+    old = Message(role="assistant", content=[TextPart(text=raw)])
     current = Message(role="assistant", content=[TextPart(text="新回复")])
     wrapper = SimpleNamespace(messages=[old])
     await plugin.guard_chat_history(event, wrapper)
-    assert old.content[0].text == INCIDENT.split("\n\n")[0]
+    assert old.content[0].text == visible
     wrapper.messages.append(current)
     await plugin.guard_chat_reply(event, wrapper, LLMResponse(role="assistant", completion_text="新回复"))
-    saved = dump_messages_with_checkpoints(wrapper.messages)
-    assert saved[0]["content"][0]["text"] == INCIDENT
+    saved = dump_messages(wrapper.messages)
+    assert saved[0]["content"][0]["text"] == raw
     assert saved[1]["content"][0]["text"] == "新回复"
 
 
@@ -63,8 +71,11 @@ async def test_old_draft_is_hidden_during_generation_but_kept_on_disk(plugin, um
 ])
 async def test_real_astrbot_final_hook_cleans_send_and_saved_message(plugin, umo, text, expected, monkeypatch):
     from astrbot.core.agent.message import Message, TextPart
-    from astrbot.core.astr_agent_hooks import MainAgentHooks
-    from astrbot.core import astr_agent_hooks
+    try:
+        from astrbot.core.astr_agent_runtime import hooks as astr_agent_hooks
+    except ImportError:
+        from astrbot.core import astr_agent_hooks
+    MainAgentHooks = astr_agent_hooks.MainAgentHooks
     from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
     from astrbot.core.message.components import Image, Plain
     from astrbot.core.message.message_event_result import MessageChain
@@ -76,7 +87,7 @@ async def test_real_astrbot_final_hook_cleans_send_and_saved_message(plugin, umo
     messages = []
     wrapper = SimpleNamespace(messages=messages, context=SimpleNamespace(event=event))
 
-    async def dispatch(event, event_type, *args):
+    async def dispatch(event, event_type, *args, **kwargs):
         if event_type.name == "OnAgentDoneEvent":
             await plugin.guard_chat_reply(event, *args)
 
@@ -84,7 +95,20 @@ async def test_real_astrbot_final_hook_cleans_send_and_saved_message(plugin, umo
 
     runner = SimpleNamespace(run_context=wrapper, stats=SimpleNamespace(), _transition_state=lambda state: None,
                              agent_hooks=MainAgentHooks(), _resolve_unconsumed_follow_ups=lambda: None)
+    if hasattr(ToolLoopAgentRunner, "_finish_run"):
+        from functools import partial
+        runner._append_context_messages = partial(ToolLoopAgentRunner._append_context_messages, runner)
+        runner._flush_pending_response = partial(ToolLoopAgentRunner._flush_pending_response, runner)
+        runner._conversation_event_sink = runner._pending_assistant_event = None
+        runner._is_stop_requested = lambda: False
+        runner._pending_follow_ups = []
+        runner._done_hook_called = runner._aborted = False
+        runner._transition_state = lambda state: setattr(runner, "state", state)
+        runner.done = lambda: True
+        wrapper.run_end_reason = None
     await ToolLoopAgentRunner._complete_with_assistant_response(runner, response)
+    if hasattr(ToolLoopAgentRunner, "_finish_run"):
+        await ToolLoopAgentRunner._finish_run(runner)
     assert response.result_chain.chain == [Plain(expected), image]
     assert isinstance(messages[0], Message)
     assert [p.text for p in messages[0].content if isinstance(p, TextPart)] == [expected]
